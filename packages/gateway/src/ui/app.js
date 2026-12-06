@@ -1434,6 +1434,12 @@ function showView(name) {
             $("#chatLog").scrollTop = $("#chatLog").scrollHeight;
           }
         }
+      } else if (topic === "chat.notify") {
+        toast((data && data.title ? data.title + ": " : "") + (data && data.body ? data.body : ""), "ok");
+        if (data && data.sessionId && data.sessionId !== S.session) {
+          var ch = document.querySelector("#chatHead .chdots");
+          if (ch) ch.classList.add("ping");
+        }
       } else if (topic === "sessions.changed") { loadSessionsCount(); if (S.view === "sessions") loadSessions(); }
       else if (topic === "settings.changed") { rpc("settings.get", {}).then(function (st) { S.settings = st; renderModelPill(); if (S.view === "settings") loadSettings() }).catch(function () { }) }
       else if (topic === "chat.tool") {

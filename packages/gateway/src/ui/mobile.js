@@ -30,6 +30,7 @@
     }
     else if (topic === "chat.tool") { if (data && data.sessionId === sessId) { var tn2 = streamingMsg && streamingMsg.node && streamingMsg.node.isConnected ? streamingMsg.node : (document.querySelectorAll("#chatLog .bubble.assistant")[document.querySelectorAll("#chatLog .bubble.assistant").length - 1] || null); if (tn2) toolEvent({ node: tn2 }, data); } }
     else if (topic === "chat.message") { streamingMsg = null; }
+    else if (topic === "chat.notify") { toast((data && data.title ? data.title + ": " : "") + (data && data.body ? data.body : ""), "ok"); }
     else if (topic === "alert.fired" || topic === "alert.resolved") { if (tabOn("pulse")) loadPulse(); }
   };
   window.OH.onOpen = function () { setSt("ok", "online"); offerTools(); };

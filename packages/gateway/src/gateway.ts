@@ -197,6 +197,10 @@ export class Gateway {
       broadcast: (t, d) => this.#broadcastEvent(t, d),
       devices: () => this.registry.all().map((d) => ({ id: d.id, name: this.profiles.get(d.id)?.alias ?? d.name, kind: String(d.kind), status: d.status, capabilities: d.capabilities, meta: d.meta })),
       host: () => ({ platform: platform(), arch: arch(), hostname: hostname() }),
+      steer: (sessionId, message) => this.chat.steer(sessionId, message),
+      queue: (sessionId, message) => this.chat.queue(sessionId, message),
+      interrupt: (sessionId) => { this.chat.interrupt(sessionId); this.#chatAborts.get(sessionId)?.abort(); },
+      notify: (title, body, deviceId) => this.#notifyUser(title, body, deviceId),
     });
     this.scheduler = new SchedulerRuntime({
       storeDir: join(dataDirOf(dataDir), 'schedules'),
@@ -434,18 +438,34 @@ export class Gateway {
       const sessionId = String(p?.sessionId ?? "main");
       const message = typeof p?.message === "string" ? (p.message as string) : String(p?.message ?? "");
       if (!message.trim()) throw new Error("chat.send: message required");
-      // a new message in the same session supersedes (aborts) any in-flight run
-      this.#chatAborts.get(sessionId)?.abort();
+      // message mode: steer (default, inject into a live run), queue (deliver after), take_over (interrupt + replace)
+      const mode = typeof p?.mode === "string" ? String(p.mode) : "steer";
+      if (mode === "queue" && this.chat.isBusy(sessionId)) {
+        this.chat.queue(sessionId, message);
+        return { ok: true, queued: true, sessionId };
+      }
+      if (mode === "take_over") this.#chatAborts.get(sessionId)?.abort();
       const ac = new AbortController();
       this.#chatAborts.set(sessionId, ac);
       try {
-        return await this.chat.chat(sessionId, message, {
+        let result = await this.chat.chat(sessionId, message, {
           effort: EFFORTS.includes(p?.effort) ? p.effort : undefined,
           model: p?.model ? String(p.model) : undefined,
           signal: ac.signal,
           sourceDevice: (p && typeof p.deviceId === "string" ? p.deviceId : (ctx && typeof ctx.deviceId === "string" ? ctx.deviceId : undefined)),
           persona: (this.sessions.get(sessionId)?.kind === "dot" ? "dot" : this.sessions.get(sessionId)?.kind === "core" ? "core" : undefined),
         });
+        // drain queued messages (e.g. agent-to-agent queue deliveries) until empty
+        let guard = 0;
+        while (guard++ < 5) {
+          const queued = this.chat.drainQueue(sessionId);
+          if (!queued) break;
+          const ac2 = new AbortController();
+          this.#chatAborts.set(sessionId, ac2);
+          try { result = await this.chat.chat(sessionId, queued, { signal: ac2.signal, persona: (this.sessions.get(sessionId)?.kind === "dot" ? "dot" : this.sessions.get(sessionId)?.kind === "core" ? "core" : undefined) }); }
+          finally { if (this.#chatAborts.get(sessionId) === ac2) this.#chatAborts.delete(sessionId); }
+        }
+        return result;
       } finally {
         if (this.#chatAborts.get(sessionId) === ac) this.#chatAborts.delete(sessionId);
       }
@@ -1395,6 +1415,17 @@ export class Gateway {
     });
   }
 
+  /** Send a direct notification to the user: native push to the user phone/companion device + GUI toast broadcast. */
+  async #notifyUser(title: string, body: string, deviceId?: string): Promise<boolean> {
+    this.#broadcastEvent("chat.notify", { title, body, sessionId: "main" });
+    let ok = false;
+    const target = deviceId ?? "main";
+    try {
+      const r = await this.#callDevice(target, "tool.invoke", { tool: "notify", args: { title, body } }, 15_000);
+      ok = Boolean(r && (r as Record<string, unknown>).ok !== false);
+    } catch { /* device may be offline; toast already broadcast */ }
+    return ok;
+  }
   #broadcastEvent(topic: string, data?: unknown) {
     const payload = encode({ type: Msg.Event, topic, data });
     for (const ws of this.#clientSockets) {

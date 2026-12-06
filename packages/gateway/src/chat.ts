@@ -19,6 +19,14 @@ export interface ChatOptions {
   host?: () => { platform: string; arch: string; hostname: string };
   /** Persona for this chat: core = Ordis (main assistant), dot = dots-style worker. */
   persona?: "core" | "dot";
+  /** Steering: inject a message into a live loop (immediate). */
+  steer?: (sessionId: string, message: string) => boolean;
+  /** Queue a message to be injected after the current run finishes. */
+  queue?: (sessionId: string, message: string) => boolean;
+  /** Interrupt a running loop (take over). */
+  interrupt?: (sessionId: string) => void;
+  /** Send a direct notification to the user (native phone + GUI toast). */
+  notify?: (title: string, body: string, deviceId?: string) => Promise<boolean>;
 }
 
 /** Persona prompts selected by session kind (core = Ordis, dot = dots-style worker). */
@@ -86,9 +94,14 @@ const LOCAL_TOOLS = [
     parameters: { type: "object", properties: { title: { type: "string" }, task: { type: "string" } }, required: ["task"] },
   },
   {
-    name: "dot_message",
-    description: "Send a message to a dot session (runs its tool loop autonomously). Args: {sessionId, message}.",
-    parameters: { type: "object", properties: { sessionId: { type: "string" }, message: { type: "string" } }, required: ["sessionId", "message"] },
+    name: "dot_send",
+    description: "Send a message to another session (Ordis core or a dot worker) with steering. mode=steer (default) injects into a live loop so the target sees it immediately; mode=queue delivers when the target finishes its current turn; mode=take_over interrupts the target and hands the task to this message (use when the target is on the wrong track). Args: {sessionId, message, mode?}.",
+    parameters: { type: "object", properties: { sessionId: { type: "string" }, message: { type: "string" }, mode: { type: "string", enum: ["steer", "queue", "take_over"] } }, required: ["sessionId", "message"] },
+  },
+{
+    name: "notify_user",
+    description: "Send a DIRECT notification to the user (native notification on their phone/companion app + GUI toast, or desktop GUI). Use when the user must be pulled into a decision, when a long task finishes, or to report progress they asked to hear about. Args: {title, body, device?}.",
+    parameters: { type: "object", properties: { title: { type: "string" }, body: { type: "string" }, device: { type: "string" } }, required: ["title", "body"] },
   },
   {
     name: "dot_status",
@@ -229,9 +242,23 @@ export class ChatRuntime {
     let live = "";
     let liveMark = 0;
     const aborted = () => opts.signal?.aborted === true;
+    this.beginRun(sessionId, opts.signal ?? new AbortController().signal);
+    const selfAbort = this.#runAbort.get(sessionId);
+    const combinedSignal = opts.signal && selfAbort ? AbortSignal.any([opts.signal, selfAbort.signal]) : (opts.signal ?? selfAbort?.signal);
+    const effOpts = combinedSignal ? { ...opts, signal: combinedSignal } : opts;
+    const effAbort = () => effOpts.signal?.aborted === true;
     try {
       for (let turn = 0; turn < maxTurns; turn++) {
-        if (aborted()) { stopReason = "user-abort"; break; }
+        if (effAbort()) { stopReason = "user-abort"; break; }
+        const steered = this.takeSteer(sessionId);
+        if (steered.length) {
+          for (const sm of steered) {
+            const se = this.#opts.sessions.append(sessionId, { ts: Date.now(), from: "agent", kind: "chat", data: { role: "user", text: sm } });
+            this.#opts.broadcast?.("chat.message", { sessionId, entry: se });
+          }
+          const latest = steered[steered.length - 1];
+          messages.push({ role: "user", content: "[steer] " + latest });
+        }
         if (turn > 0) {
           if (Date.now() > deadline) { stopReason = "wall-clock"; break; }
           if (remIdx >= 0) (messages[remIdx] as any).content = REMINDER;
@@ -242,16 +269,16 @@ export class ChatRuntime {
         try {
           out = await chatOnceStream({
             baseUrl: resolved.baseUrl, apiKey: resolved.apiKey,
-            model: opts.model ?? resolved.model.id,
-            effort: opts.effort ?? resolved.effort,
+            model: effOpts.model ?? resolved.model.id,
+            effort: effOpts.effort ?? resolved.effort,
             messages, tools: toolDefs,
-            ...(opts.signal ? { signal: opts.signal } : {}),
+            ...(effOpts.signal ? { signal: effOpts.signal } : {}),
           }, (tok, reasoning) => {
             if (reasoning) thinkAll += tok; else live += tok;
             this.#opts.broadcast?.("chat.stream", { sessionId, turn, tok: tok || undefined, reasoning: reasoning ? true : undefined });
           });
         } catch (err) {
-          if (aborted()) { text = text || live.slice(liveMark).trim(); stopReason = "user-abort"; break; }
+          if (effAbort()) { text = text || live.slice(liveMark).trim(); stopReason = "user-abort"; break; }
           throw err;
         }
         const msg = out?.choices?.[0]?.message ?? {};
@@ -293,11 +320,25 @@ export class ChatRuntime {
               try { content = this.#opts.memory.add({ text: String(args.text), subject: args.subject ?? "user" }, { supersedeIds: args.id ? [String(args.id)] : [] }); } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "dot_list") {
               try { const ds = this.#opts.sessions.list({}).filter(function (x) { return x.kind === 'dot'; }); content = ds.map(function (x) { return { id: x.id, title: x.title, lastActiveAt: x.lastActiveAt, archived: x.archived }; }); } catch (err) { content = 'tool error: ' + String(err); }
-            } else if (name === "dot_create") {
-              try { const title = String(args.title ?? "dot"); const ns = this.#opts.sessions.create(title, undefined, "dot"); content = { sessionId: ns.id, title: ns.title }; if (args.task) { const r2 = await this.chat(ns.id, String(args.task), {}); content = { sessionId: ns.id, title: ns.title, reply: String(r2.text ?? "").slice(0, 500) }; } } catch (err) { content = "tool error: " + String(err); }
-            } else if (name === "dot_message") {
-              try { const r2 = await this.chat(String(args.sessionId), String(args.message), {}); content = { reply: String(r2.text ?? "").slice(0, 800) }; } catch (err) { content = "tool error: " + String(err); }
-            } else if (name === "dot_status") {
+            } else if (name === "dot_send") {
+            try {
+              const target = String(args.sessionId);
+              const msg = String(args.message);
+              const mode = String(args.mode ?? "steer");
+              if (mode === "take_over") {
+                this.#opts.interrupt?.(target);
+                const r2 = await this.chat(target, msg, {});
+                content = { ok: true, mode, reply: String(r2.text ?? "").slice(0, 800) };
+              } else if (mode === "queue") {
+                content = { ok: this.#opts.queue?.(target, msg) ?? false, mode };
+              } else {
+                content = { ok: this.#opts.steer?.(target, msg) ?? false, mode };
+              }
+            } catch (err) { content = "tool error: " + String(err); }
+          } else if (name === "notify_user") {
+            try { content = { ok: (await this.#opts.notify?.(String(args.title), String(args.body), args.device ? String(args.device) : undefined)) ?? false }; }
+            catch (err) { content = "tool error: " + String(err); }
+          } else if (name === "dot_status") {
               try {
                 const ds = this.#opts.sessions.get(String(args.sessionId));
                 if (!ds) { content = { error: 'unknown session' }; }
@@ -329,12 +370,12 @@ export class ChatRuntime {
         text = String(msg.content ?? "").trim();
         break;
       }
-      if (!text && steps.length && !aborted()) {
+      if (!text && steps.length && !effAbort()) {
         // stopped without a final answer (deadline / death-loop): wrap up instead of stopping cold
         try {
           const clean = messages.filter((_m, i) => i !== remIdx);
           const wrap = await chatOnce({
-            baseUrl: resolved.baseUrl, apiKey: resolved.apiKey, model: opts.model ?? resolved.model.id, effort: "low",
+            baseUrl: resolved.baseUrl, apiKey: resolved.apiKey, model: effOpts.model ?? resolved.model.id, effort: "low",
             messages: [...clean, { role: "user", content: "Stop the tool loop. Summarize what you completed and exactly what remains to continue." }],
           });
           text = String(wrap?.choices?.[0]?.message?.content ?? "").trim() || "(stopped early: " + (stopReason || "unknown") + ")";
@@ -344,14 +385,79 @@ export class ChatRuntime {
       // model/loop failure mid-way: surface partial progress
       text = text || "error: " + String(err);
     }
-    if (!text) text = aborted() ? "(stopped)" : "(empty reply)";
+    if (!text) text = effAbort() ? "(stopped)" : "(empty reply)";
+    const queuedNext = this.endRun(sessionId);
     const asEntry = this.#opts.sessions.append(sessionId, { ts: Date.now(), from: "assistant", kind: "chat", data: { role: "assistant", text, tools: steps.length ? steps.map((x) => x.tool) : undefined, steps: steps.length ? steps.map((x) => ({ tool: x.tool, args: Object.fromEntries(Object.entries(x.args ?? {}).map(([k, v]) => [k, typeof v === "string" ? v.slice(0, 300) : v])) })) : undefined, reasoning: thinkAll ? thinkAll.slice(0, 6000) : undefined } });
     this.#opts.broadcast?.("chat.message", { sessionId, entry: asEntry });
     return { text, entries: s.entries.length, toolSteps: steps.length ? steps : undefined };
   }
 
+  #steerBufs = new Map<string, string[]>();
+  #queueBufs = new Map<string, string[]>();
+  #activeRuns = new Map<string, number>();
+  #runGen = new Map<string, number>();
+  #runAbort = new Map<string, AbortController>();
   #procs = new Map<number, { child: import("node:child_process").ChildProcess; log: string }>();
 
+  /** Inject a message into a live loop (immediate). Returns false if the session is not running. */
+  steer(sessionId: string, message: string): boolean {
+    if (!this.#activeRuns.has(sessionId)) return false;
+    let buf = this.#steerBufs.get(sessionId);
+    if (!buf) { buf = []; this.#steerBufs.set(sessionId, buf); }
+    buf.push(message);
+    this.#opts.broadcast?.("chat.steer", { sessionId });
+    return true;
+  }
+  /** Queue a message to be delivered when the current run finishes. */
+  queue(sessionId: string, message: string): boolean {
+    let buf = this.#queueBufs.get(sessionId);
+    if (!buf) { buf = []; this.#queueBufs.set(sessionId, buf); }
+    buf.push(message);
+    this.#opts.broadcast?.("chat.queue", { sessionId });
+    return true;
+  }
+  /** Interrupt a running loop (take over). Returns false if not running. */
+  interrupt(sessionId: string): boolean {
+    const ac = this.#runAbort.get(sessionId);
+    if (!ac) return false;
+    ac.abort();
+    this.#runAbort.delete(sessionId);
+    this.#activeRuns.delete(sessionId);
+    return true;
+  }
+  /** Drain queued messages after a run finishes (returns true if a queued message was consumed). */
+  drainQueue(sessionId: string): string | null {
+    const buf = this.#queueBufs.get(sessionId);
+    if (!buf || !buf.length) return null;
+    return buf.shift() ?? null;
+  }
+  /** Register a run (returns generation number). Used by gateway to track live runs. */
+  beginRun(sessionId: string, signal: AbortSignal): number {
+    const gen = (this.#runGen.get(sessionId) ?? 0) + 1;
+    this.#runGen.set(sessionId, gen);
+    this.#activeRuns.set(sessionId, gen);
+    this.#runAbort.set(sessionId, new AbortController());
+    return gen;
+  }
+  /** End a run; if queued messages remain, returns the first one (caller should re-run). */
+  endRun(sessionId: string): string | null {
+    this.#activeRuns.delete(sessionId);
+    this.#runAbort.delete(sessionId);
+    return this.drainQueue(sessionId);
+  }
+  /** Whether a session has a live run. */
+  isBusy(sessionId: string): boolean { return this.#activeRuns.has(sessionId); }
+  /** Collect and clear steer buffers for a session (used between turns). */
+  takeSteer(sessionId: string): string[] {
+    const buf = this.#steerBufs.get(sessionId);
+    if (!buf || !buf.length) return [];
+    const out = [...buf];
+    buf.length = 0;
+    return out;
+  }
+  /** Clear all steer/queue state for a session (cleanup). */
+  clearSteer(sessionId: string): void { this.#steerBufs.delete(sessionId); }
+  clearQueue(sessionId: string): void { this.#queueBufs.delete(sessionId); }
   async #runProcess(args: any): Promise<unknown> {
     const op = String(args?.op ?? "");
     if (op === "start") {
