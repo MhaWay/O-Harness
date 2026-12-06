@@ -543,7 +543,7 @@ export class Gateway {
     this.rpc.set(Methods.InitiativeList, () => ({ watches: this.initiative.list() }));
     this.rpc.set(Methods.InitiativeRemove, (p) => ({ ok: this.initiative.remove(String(p?.id ?? "")) }));
     this.rpc.set(Methods.InitiativeSetEnabled, (p) => ({ ok: this.initiative.setEnabled(String(p?.id ?? ""), Boolean(p?.enabled)) }));
-    this.rpc.set(Methods.InitiativeEmit, (p) => { this.initiative.emit({ kind: (p?.kind ?? "manual") as never, ts: Date.now(), text: String(p?.text ?? ""), source: p?.source ? String(p.source) : undefined, meta: p?.meta }); return { ok: true }; });
+    this.rpc.set(Methods.InitiativeEmit, (p) => { const sg = (p && p.signal && typeof p.signal === "object") ? p.signal : p; this.initiative.emit({ kind: String(sg?.kind ?? "manual") as never, ts: Date.now(), text: String(sg?.text ?? ""), source: sg?.source ? String(sg.source) : undefined, meta: sg?.meta }); return { ok: true }; });
     this.rpc.set(Methods.InitiativeFires, (p) => ({ fires: this.audit.tail({ limit: p?.limit ? Number(p.limit) : 50, q: "initiative" }) }));
 
     // models & settings (GUI uses these; apiKey never returned by settings.get)

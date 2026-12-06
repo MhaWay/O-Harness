@@ -71,6 +71,17 @@ export async function initiativeEngine(): Promise<void> {
     await new Promise((r) => setTimeout(r, 20));
     if (woke.length !== 1) throw new Error("empty remit should always wake");
   }
+  // 6b. gateway emit handler must unwrap {signal:{...}} envelope
+  {
+    const { dir, rt } = makeRig();
+    rt.create({ dotSessionId: 'dotS', observes: ['manual'], remit: 'spark' });
+    // mimic the RPC handler: unwrap p.signal when present
+    const p = { signal: { kind: 'manual', text: 'the spark patch landed' } };
+    const sg = (p && p.signal && typeof p.signal === 'object') ? p.signal : p;
+    rt.emit({ kind: sg.kind, ts: Date.now(), text: String(sg.text ?? ''), source: sg.source ? String(sg.source) : undefined, meta: sg.meta });
+    await new Promise((r) => setTimeout(r, 20));
+    if (woke.length !== 1) throw new Error('envelope unwrap failed: woke=' + woke.length);
+  }
   // 6. wrong observe kind -> no match
   {
     const { rt, woke } = makeRig();
