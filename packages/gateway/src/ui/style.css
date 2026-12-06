@@ -158,3 +158,17 @@ button.danger{border-color:#5e2329;color:var(--err)}
 .rtline { margin: 0 0 6px; }
 .rtline.user { color: var(--accent); }
 .rtline.bot { color: var(--fg); }
+
+/* Voice mode (dsh-inspired) */
+.micbar{display:flex;align-items:center;gap:8px;padding:6px 10px;margin-bottom:6px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)}
+.micbar .phase{font-size:12px;color:var(--dim)}
+.micbar.recording{border-color:#e0483e}
+.micbar .wave{display:flex;align-items:flex-end;gap:2px;height:22px;flex:1}
+.micbar .wave i{width:4px;background:var(--accent);border-radius:2px;height:4px;transition:height 80ms linear}
+.micbar.recording .wave i{background:#e0483e}
+.micbar .timer{font-size:12px;color:#e0483e;font-variant-numeric:tabular-nums;min-width:34px;text-align:right}
+.micbar .cancel{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:7px;padding:2px 8px;cursor:pointer;font-size:11px}
+.micbar .cancel:hover{color:var(--txt)}
+.micbar .stoprec{background:#e0483e;border:0;color:#fff;border-radius:8px;padding:4px 12px;cursor:pointer;font-size:12px}
+.micbar .transcribing{font-size:12px;color:var(--accent)}
+.micbar .errline{font-size:12px;color:#e0483e;flex:1}

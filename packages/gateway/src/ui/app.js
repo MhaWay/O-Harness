@@ -601,43 +601,116 @@ function showView(name) {
       .then(function (res) { if (!res.ok) throw new Error("tts http " + res.status); return res.blob() })
       .then(function (blob) { var a = new Audio(URL.createObjectURL(blob)); a.play(); setTimeout(function () { URL.revokeObjectURL(a.src) }, 60000); return 1 });
   }
-  async function micToggle() {
-    if (V.recording) { stopMic(); return; }
-    try {
-      V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-      V.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-      var src = V.audioCtx.createMediaStreamSource(V.stream);
-      V.proc = V.audioCtx.createScriptProcessor(4096, 1, 1);
-      V.chunks = [];
-      V.proc.onaudioprocess = function (e) { V.chunks.push(Float32Array.from(e.inputBuffer.getChannelData(0))) };
-      src.connect(V.proc); V.proc.connect(V.audioCtx.destination);
-      V.recording = true;
-      var mb = $("#micBtn"); if (mb) { mb.classList.add("rec"); mb.title = "stop dictation" }
-      toast("listening... speak now, then tap the mic again", "ok");
-    } catch (e) { toast("mic unavailable: " + (e.message || e), "err"); }
+  // ---- voice mode (dsh-inspired): click mic -> record w/ waveform + timer -> transcribe ----
+  var VM = { rec: false, chunks: [], ctx: null, stream: null, proc: null, t0: 0, raf: 0, phase: "idle", err: "", levels: [] };
+  var VM_MAX_S = 60;
+  function vmRender() {
+    var host = $("#micBar");
+    if (!host) return;
+    if (VM.phase === "idle") { host.style.display = "none"; host.innerHTML = ""; return }
+    host.style.display = "flex";
+    var html = "";
+    if (VM.phase === "recording") {
+      var bars = ""; for (var i = 0; i < 24; i++) bars += "<i></i>";
+      html = "<span class='phase'>listening\u2026</span><div class='wave'>" + bars + "</div><span class='timer' id='vmTimer'>0:00</span><button class='cancel' id='vmCancel'>esc</button><button class='stoprec' id='vmStop'>&#9632; stop</button>";
+    } else if (VM.phase === "transcribing") {
+      html = "<span class='transcribing'>transcribing\u2026</span>";
+    } else if (VM.phase === "feedback") {
+      html = "<span class='errline'>" + esc(VM.err || "") + "</span><button class='cancel' id='vmClose'>close</button>";
+    }
+    host.innerHTML = html;
+    host.className = "micbar" + (VM.phase === "recording" ? " recording" : "");
+    var st = $("#vmStop"); if (st) st.onclick = function () { vmFinish() };
+    var ca = $("#vmCancel"); if (ca) ca.onclick = function () { vmCancel() };
+    var cl = $("#vmClose"); if (cl) cl.onclick = function () { vmReset() };
+    if (VM.phase === "recording") vmTick();
   }
-  async function stopMic() {
-    if (!V.recording) return;
-    V.recording = false;
-    var mb = $("#micBtn"); if (mb) { mb.classList.remove("rec"); mb.title = "dictate with voice (LFM3)" }
-    try { V.proc.disconnect(); } catch (e) { }
-    try { if (V.stream) V.stream.getTracks().forEach(function (t) { t.stop() }); } catch (e) { }
-    var len = 0; for (var i = 0; i < V.chunks.length; i++) len += V.chunks[i].length;
-    if (!len) { toast("no audio captured", "warn"); return; }
+  function vmTick() {
+    var el = Math.floor((Date.now() - VM.t0) / 1000);
+    var t = $("#vmTimer");
+    if (t) t.textContent = Math.floor(el / 60) + ":" + String(el % 60).padStart(2, "0");
+    var bars = document.querySelectorAll("#micBar .wave i");
+    for (var i = 0; i < bars.length; i++) {
+      var lvl = (VM.levels && VM.levels.length) ? VM.levels[i % VM.levels.length] : 0;
+      bars[i].style.height = Math.max(3, Math.round(lvl * 22)) + "px";
+    }
+    if (VM.phase === "recording") {
+      if (el >= VM_MAX_S) { vmFinish(); return }
+      VM.raf = requestAnimationFrame(vmTick);
+    }
+  }
+  async function vmStart() {
+    if (VM.rec) return;
+    try {
+      VM.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) { vmFeedback("mic unavailable: " + (e.message || e)); return }
+    VM.ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+    var src = VM.ctx.createMediaStreamSource(VM.stream);
+    VM.proc = VM.ctx.createScriptProcessor(4096, 1, 1);
+    VM.chunks = []; VM.levels = [];
+    VM.proc.onaudioprocess = function (e) {
+      var d = e.inputBuffer.getChannelData(0);
+      VM.chunks.push(Float32Array.from(d));
+      var s = 0; for (var i = 0; i < d.length; i += 16) s += d[i] * d[i];
+      VM.levels.push(Math.min(1, Math.sqrt(s / (d.length / 16)) * 6));
+      if (VM.levels.length > 24) VM.levels.shift();
+    };
+    src.connect(VM.proc); VM.proc.connect(VM.ctx.destination);
+    VM.rec = true; VM.phase = "recording"; VM.t0 = Date.now();
+    var mb = $("#micBtn"); if (mb) { mb.classList.add("rec"); mb.title = "stop dictation" }
+    vmRender();
+    document.addEventListener("keydown", vmKey);
+    window.addEventListener("blur", vmBlur);
+  }
+  function vmKey(e) { if (e.key === "Escape" && VM.phase === "recording") { e.preventDefault(); vmCancel() } }
+  function vmBlur() { if (VM.phase === "recording") vmCancel() }
+  function vmDetach() {
+    document.removeEventListener("keydown", vmKey);
+    window.removeEventListener("blur", vmBlur);
+    if (VM.raf) cancelAnimationFrame(VM.raf);
+  }
+  function vmCleanup() {
+    try { if (VM.proc) VM.proc.disconnect() } catch (e) { }
+    try { if (VM.stream) VM.stream.getTracks().forEach(function (t) { t.stop() }) } catch (e) { }
+    try { if (VM.ctx) VM.ctx.close() } catch (e) { }
+    VM.proc = null; VM.stream = null; VM.ctx = null; VM.rec = false;
+  }
+  function vmCancel() {
+    vmDetach(); vmCleanup(); vmReset();
+    toast("dictation cancelled", "");
+  }
+  async function vmFinish() {
+    if (!VM.rec) return;
+    vmDetach();
+    var rate = VM.ctx ? VM.ctx.sampleRate : 16000;
+    vmCleanup();
+    var len = 0; for (var i = 0; i < VM.chunks.length; i++) len += VM.chunks[i].length;
+    var mb = $("#micBtn"); if (mb) mb.classList.remove("rec");
+    if (!len) { vmFeedback("no audio captured"); return }
+    VM.phase = "transcribing"; vmRender();
     var pcm = new Float32Array(len); var off = 0;
-    for (var i = 0; i < V.chunks.length; i++) { pcm.set(V.chunks[i], off); off += V.chunks[i].length }
-    var rate = V.audioCtx.sampleRate;
-    try { V.audioCtx.close(); } catch (e) { }
-    toast("transcribing...", "");
+    for (var j = 0; j < VM.chunks.length; j++) { pcm.set(VM.chunks[j], off); off += VM.chunks[j].length }
     try {
       var r = await rpc("voice.asr", { audio: toB64(encodeWav(pcm, rate)) });
+      var txt = String(r.text || "").trim();
+      VM.chunks = [];
+      if (!txt) { vmFeedback("no speech recognized \u2014 try again"); return }
       var inp = $("#chatInput");
-      inp.value = (inp.value ? inp.value + " " : "") + String(r.text || "");
+      inp.value = (inp.value ? inp.value + " " : "") + txt;
       inp.dispatchEvent(new Event("input"));
       inp.focus();
+      vmReset();
       toast("dictation added to the message", "ok");
-    } catch (e) { toast("dictation failed: " + (e.message || e), "err"); }
+    } catch (e) { vmFeedback("transcription failed: " + (e.message || e)) }
   }
+  function vmFeedback(msg) { VM.phase = "feedback"; VM.err = msg; vmRender() }
+  function vmReset() {
+    VM.phase = "idle"; VM.err = "";
+    vmRender();
+    var mb = $("#micBtn"); if (mb) { mb.classList.remove("rec"); mb.title = "dictate with voice" }
+  }
+  function micToggle() { if (VM.phase === "recording") { vmFinish(); return } vmStart() }
+  function stopMic() { vmFinish() }
   function addPlay(metaHost, text) {
     var b = document.createElement("button");
     b.className = "ghost"; b.textContent = "listen"; b.style.cssText = "margin-left:6px;padding:1px 7px;font-size:11px";
