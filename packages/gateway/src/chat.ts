@@ -1,6 +1,8 @@
 // Chat: conversational interface bound to a persistent session, with a bounded tool loop.
 // History = session entries of kind 'chat' (user/assistant); memory injected as context.
 // Tools: local exec/fs/memory + device-offered tools ("<deviceId>:<tool>", may prompt owner).
+import { statSync } from "node:fs";
+import { basename } from "node:path";
 import { chatOnce, chatOnceStream, type SettingsStore } from "./models.ts";
 import type { SessionsStore, MemoryStore } from "@o-harness/core";
 
@@ -32,6 +34,10 @@ export interface ChatOptions {
   projectOf?: (sessionId: string) => { id: string; name: string; notes: string } | undefined;
   /** Update a project's notes (used by the project_note tool). */
   projectSetNotes?: (id: string, notes: string) => { id: string; name: string; notes: string } | null;
+  /** Connections (model-configured integrations): list + upsert + remove. */
+  connections?: () => Array<{ id: string; kind: string; name: string; status: string; details: string; config: Record<string, string>; updatedAt: number; createdBy: string }>;
+  connectionUpsert?: (p: { kind?: string; name?: string; status?: string; details?: string; config?: Record<string, string>; id?: string }) => { id: string; kind: string; name: string; status: string; details: string; updatedAt: number } | null;
+  connectionRemove?: (id: string) => boolean;
 }
 
 /** Persona prompts selected by session kind (core = Ordis, dot = dots-style worker). */
@@ -40,7 +46,7 @@ const DOT_PERSONA = "You are a dot: a dedicated O-Harness worker session, in the
 const CHAT_SYSTEM = "You are O-Harness, a personal assistant running on the user's own hardware (gateway + devices + minions). " +
   "You can act: use tools to check things (exec, read_file, write_file), consult memory (memory_search), save durable facts (memory_add), " +
   "or call device tools named <deviceId>:<tool> (the device owner may be asked to approve). Prefer action over speculation; when something " +
-  "durable is learned or decided, offer to remember it (or use memory_add for clear facts). Answer concisely.";
+  "durable is learned or decided, offer to remember it (or use memory_add for clear facts). Answer concisely. When you mention, create, record or produce a file the user should be able to hear, view or download (recordings, audio, reports, media, documents), call share_file with its path so the chat renders it as a playable/viewable card; files you write via write_file are exposed automatically.";
 
 // context window management: keep this many recent chat entries verbatim; fold older into a rolling summary
 // once more than SUMMARIZE_AT entries sit above the last summary.
@@ -127,11 +133,47 @@ const LOCAL_TOOLS = [
     name: "project_note",
     description: "Append a durable note to a project's notes (use when you learn something the project should remember: decisions, gotchas, state). Args: {id, text}.",
     parameters: { type: "object", properties: { id: { type: "string" }, text: { type: "string" } }, required: ["id", "text"] },
+  },
+  {
+    name: "share_file",
+    description: "Expose a file in the chat: the GUI renders it as a card - audio playable inline, text/code/images viewable, everything downloadable. Use whenever you mention, create, record or produce a file the user should hear, see or download (recordings, reports, media, documents). write_file results are auto-exposed. Args: {path, title?}.",
+    parameters: { type: "object", properties: { path: { type: "string" }, title: { type: "string" } }, required: ["path"] },
+  },
+  {
+    name: "connection_list",
+    description: "List the connections (integrations with external services: github, calendar, email, ...) currently configured for this harness. Secrets are masked. Use to answer what the harness is connected to and to manage existing connections. Args: {}.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "connection_set",
+    description: "Create or update a connection (integration) between the harness and an external service. YOU configure it from what the user tells you (tokens, URLs, account names) - the user never hand-edits config. kind: github|calendar|email|home-assistant|other. status: configured|error|disabled. config: key-value pairs incl. tokens/secrets (stored locally, masked in the GUI). details: one-line human summary of what it is for. Args: {kind, name, status?, details?, config?, id? (id of an existing connection to update)}.",
+    parameters: { type: "object", properties: { kind: { type: "string" }, name: { type: "string" }, status: { type: "string", enum: ["configured", "error", "disabled"] }, details: { type: "string" }, config: { type: "object" }, id: { type: "string" } }, required: ["kind", "name"] },
+  },
+  {
+    name: "connection_remove",
+    description: "Remove a connection by id. Args: {id}.",
+    parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   }];
 
 export interface ChatToolStep { tool: string; args: unknown; result: string }
 
 export class ChatRuntime {
+  /** Resolve a file path to a shareable descriptor (kind/mime/size/url) or null when missing. */
+  #shareFile(path: string, title?: string): { file: { path: string; name: string; kind: string; mime: string; size: number; url: string; title?: string } } | null {
+    try {
+      const st = statSync(path);
+      if (!st.isFile()) return null;
+      const name = basename(path);
+      const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+      const AUDIO = new Set(["wav", "mp3", "m4a", "ogg", "flac", "aac", "opus"]);
+      const IMAGE = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg"]);
+      const TEXT = new Set(["txt", "md", "json", "csv", "log", "js", "ts", "py", "yaml", "yml", "html", "css", "xml"]);
+      const kind = AUDIO.has(ext) ? "audio" : IMAGE.has(ext) ? "image" : TEXT.has(ext) ? "text" : "file";
+      const mime = kind === "audio" ? (ext === "wav" ? "audio/wav" : "audio/mpeg") : kind === "image" ? (ext === "png" ? "image/png" : "image/jpeg") : "application/octet-stream";
+      return { file: { path, name, kind, mime, size: st.size, url: "/file?path=" + encodeURIComponent(path), ...(title ? { title } : {}) } };
+    } catch { return null; }
+  }
+
   #opts: ChatOptions;
   constructor(opts: ChatOptions) { this.#opts = opts; }
 
@@ -219,6 +261,12 @@ export class ChatRuntime {
     if (myProject) {
       envLines.push("Project: " + myProject.name + (myProject.notes ? " — " + myProject.notes : "") + ". This session belongs to that project; keep answers scoped to it and record durable discoveries with project_note.");
     } else if (projects.length) {
+      try {
+        const conns = this.#opts.connections?.() ?? [];
+        if (conns.length) {
+          envLines.push("Connections (integrations configured by you): " + conns.map((c) => c.name + " [" + c.kind + ", " + c.status + "]").join(", ") + ". Use connection_list/connection_set/connection_remove to manage them.");
+        }
+      } catch { /* connections optional */ }
       envLines.push("Projects (work units): " + projects.map((p) => p.name).join(", ") + ". Use project_list for details.");
     }
     const environment = envLines.length ? "ENVIRONMENT (where you and the user are):" + "\n" + envLines.join("\n") + "\n\n" : "";
@@ -321,7 +369,7 @@ export class ChatRuntime {
             } else if (name === "read_file") {
               try { content = await this.#opts.callDevice("local", "fs.read", { path: args.path }); } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "write_file") {
-              try { content = await this.#opts.callDevice("local", "fs.write", { path: args.path, content: args.content }); } catch (err) { content = "tool error: " + String(err); }
+              try { content = await this.#opts.callDevice("local", "fs.write", { path: args.path, content: args.content }); content = { ok: true, path: String(args.path), ...(this.#shareFile(String(args.path)) ?? {}) }; } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "memory_search") {
               try { content = this.#opts.memory.search({ query: args.query, subject: args.subject, limit: args.limit ?? 5 }); } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "memory_add") {
@@ -352,6 +400,14 @@ export class ChatRuntime {
                   content = this.#opts.projectSetNotes?.(id, notes.slice(0, 2000)) ?? { error: "project_note unavailable" };
                 }
               } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "connection_list") {
+              try { content = { connections: (this.#opts.connections?.() ?? []).map((c) => ({ ...c, config: Object.fromEntries(Object.entries(c.config ?? {}).map(([k, v]) => [k, /(token|secret|key|password|apikey|api_key|credential)/i.test(k) ? String(v).slice(0, 4) + "...." : String(v)])) })) }; } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "connection_set") {
+              try { const c = this.#opts.connectionUpsert?.({ kind: String(args.kind), name: String(args.name), status: args.status ? String(args.status) : undefined, details: args.details ? String(args.details) : undefined, config: args.config && typeof args.config === "object" ? args.config : undefined, id: args.id ? String(args.id) : undefined }); content = c ? { ok: true, connection: c } : "tool error: connection_upsert not wired"; } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "connection_remove") {
+              try { content = { ok: this.#opts.connectionRemove?.(String(args.id)) ?? false }; } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "share_file") {
+              try { const f = this.#shareFile(String(args.path), args.title ? String(args.title) : undefined); if (!f) throw new Error("file not found: " + String(args.path)); content = f; } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "dot_list") {
               try { const ds = this.#opts.sessions.list({}).filter(function (x) { return x.kind === 'dot'; }); content = ds.map(function (x) { return { id: x.id, title: x.title, lastActiveAt: x.lastActiveAt, archived: x.archived }; }); } catch (err) { content = 'tool error: ' + String(err); }
             } else if (name === "dot_send") {
@@ -421,7 +477,7 @@ export class ChatRuntime {
     }
     if (!text) text = effAbort() ? "(stopped)" : "(empty reply)";
     const queuedNext = this.endRun(sessionId);
-    const asEntry = this.#opts.sessions.append(sessionId, { ts: Date.now(), from: "assistant", kind: "chat", data: { role: "assistant", text, tools: steps.length ? steps.map((x) => x.tool) : undefined, steps: steps.length ? steps.map((x) => ({ tool: x.tool, args: Object.fromEntries(Object.entries(x.args ?? {}).map(([k, v]) => [k, typeof v === "string" ? v.slice(0, 300) : v])) })) : undefined, reasoning: thinkAll ? thinkAll.slice(0, 6000) : undefined } });
+    const asEntry = this.#opts.sessions.append(sessionId, { ts: Date.now(), from: "assistant", kind: "chat", data: { role: "assistant", text, tools: steps.length ? steps.map((x) => x.tool) : undefined, steps: steps.length ? steps.map((x) => ({ tool: x.tool, args: Object.fromEntries(Object.entries(x.args ?? {}).map(([k, v]) => [k, typeof v === "string" ? v.slice(0, 300) : v])) })) : undefined, reasoning: thinkAll ? thinkAll.slice(0, 6000) : undefined, files: steps.filter((x) => x.tool === "share_file" && typeof x.result === "string" && x.result.startsWith("{")).map((x) => { try { const r = JSON.parse(x.result); return r?.file ? r.file : null; } catch { return null; } }).filter(Boolean) as { path: string; name: string; kind: string; mime: string; size: number; url: string; title?: string }[] } });
     this.#opts.broadcast?.("chat.message", { sessionId, entry: asEntry });
     return { text, entries: s.entries.length, toolSteps: steps.length ? steps : undefined };
   }

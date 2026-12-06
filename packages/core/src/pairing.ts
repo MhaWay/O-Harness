@@ -218,4 +218,7 @@ export const SCOPE_FOR_METHOD: Record<string, string> = {
   "projects.remove": "admin",
   "projects.linkSession": "write",
   "self.info": "read",
+  "connections.list": "read",
+  "connections.upsert": "admin",
+  "connections.remove": "admin",
 };

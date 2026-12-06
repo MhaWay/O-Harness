@@ -1,10 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { createServer as createSecureServer } from "node:https";
 import { WebSocketServer, WebSocket } from "ws";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { homedir, hostname, platform, arch } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, extname, basename } from "node:path";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { decode, encode, Methods, Msg, PROTOCOL_VERSION } from "@o-harness/protocol";
@@ -12,6 +12,7 @@ import { Bus, PluginHost, Registry, RpcRouter, SessionsStore, MemoryStore, Pairi
 import { SchedulerRuntime } from './scheduler.ts';
 import { InitiativeRuntime } from './initiative.ts';
 import { ProjectRuntime } from './projects.ts';
+import { ConnectionsRuntime } from './connections.ts';
 import { SelfRuntime } from './self.ts';
 import { ToolBroker, type OfferedTool } from "./toolbroker.ts";
 import { ensureOverlay } from "./overlay.ts";
@@ -132,6 +133,7 @@ export class Gateway {
   initiative: InitiativeRuntime;
   projects: ProjectRuntime;
   self: SelfRuntime;
+  connections: ConnectionsRuntime;
 
   #server: Server | null = null;
   #clientSockets = new Set<WebSocket>();
@@ -210,6 +212,9 @@ export class Gateway {
       projects: () => this.projects.list().map((p) => ({ id: p.id, name: p.name, notes: p.notes, sessions: p.sessions })),
       projectOf: (sessionId) => { const p = this.projects.projectOfSession(sessionId); return p ? { id: p.id, name: p.name, notes: p.notes } : undefined; },
       projectSetNotes: (id, notes) => { const p = this.projects.update(id, { notes }); return p ? { id: p.id, name: p.name, notes: p.notes } : null; },
+      connections: () => this.connections.list(),
+      connectionUpsert: (p2) => { const c = this.connections.upsert({ ...p2, createdBy: 'model' }); return c ? { id: c.id, kind: c.kind, name: c.name, status: c.status, details: c.details, updatedAt: c.updatedAt } : null; },
+      connectionRemove: (id) => this.connections.remove(id),
     });
     this.scheduler = new SchedulerRuntime({
       storeDir: join(dataDirOf(dataDir), 'schedules'),
@@ -231,6 +236,11 @@ export class Gateway {
       storeDir: join(dataDirOf(dataDir), 'projects'),
       broadcast: (t, d) => this.#broadcastEvent(t, d),
       log: (m) => this.log.error('projects', m),
+    });
+    this.connections = new ConnectionsRuntime({
+      storeDir: join(dataDirOf(dataDir), "connections"),
+      broadcast: (t, d) => this.#broadcastEvent(t, d),
+      log: (m) => this.log.error("connections", m),
     });
     this.self = new SelfRuntime({
       devices: () => this.registry.all().map((d) => ({ id: d.id, name: this.profiles.get(d.id)?.alias ?? d.name, kind: String(d.kind), status: d.status })),
@@ -287,6 +297,7 @@ export class Gateway {
   async start() {
     this.agents.load();
     this.initiative.load();
+    this.connections.load();
     this.projects.load();
     this.scheduler.start();
     this.#seedMonitorServices();
@@ -535,7 +546,7 @@ export class Gateway {
       const s = this.sessions.get(String(p?.sessionId ?? "main"));
       if (!s) return null;
       const all = s.entries.filter((e) => e.kind === "chat");
-      const map = (e: (typeof all)[number]) => { const t = (e.data as any).tools; const rz = (e.data as any).reasoning; const st = (e.data as any).steps; return { seq: e.seq, ts: e.ts, role: (e.data as any).role, text: (e.data as any).text, ...(t ? { tools: t } : {}), ...(st ? { steps: st } : {}), ...(rz ? { reasoning: rz } : {}) }; };
+      const map = (e: (typeof all)[number]) => { const t = (e.data as any).tools; const rz = (e.data as any).reasoning; const st = (e.data as any).steps; const fl = (e.data as any).files; return { seq: e.seq, ts: e.ts, role: (e.data as any).role, text: (e.data as any).text, ...(t ? { tools: t } : {}), ...(st ? { steps: st } : {}), ...(fl ? { files: fl } : {}), ...(rz ? { reasoning: rz } : {}) }; };
       // pagination: newest `limit` entries, or the window ending before `since` for "load earlier"
       const limit = p?.limit ? Math.max(1, Math.min(500, Number(p.limit))) : all.length || 1;
       const since = p?.since ? Number(p.since) : Infinity;
@@ -571,6 +582,9 @@ export class Gateway {
     this.rpc.set(Methods.ProjectsRemove, (p) => { const ok = this.projects.remove(String(p?.id ?? "")); if (ok) this.audit.note("project.remove", { id: String(p?.id ?? "") }); return { ok }; });
     this.rpc.set(Methods.ProjectsLinkSession, (p) => ({ project: this.projects.linkSession(String(p?.id ?? ""), String(p?.sessionId ?? ""), p?.linked !== false) }));
     this.rpc.set(Methods.SelfInfo, () => this.self.report());
+    this.rpc.set(Methods.ConnectionsList, (p) => ({ connections: this.connections.list(p?.masked !== false) }));
+    this.rpc.set(Methods.ConnectionsUpsert, (p) => ({ connection: this.connections.upsert({ kind: String(p?.kind ?? ""), name: String(p?.name ?? ""), status: p?.status ? String(p.status) : undefined, details: p?.details ? String(p.details) : undefined, config: p?.config && typeof p.config === "object" ? p.config : undefined, id: p?.id ? String(p.id) : undefined }) }));
+    this.rpc.set(Methods.ConnectionsRemove, (p) => ({ ok: this.connections.remove(String(p?.id ?? "")) }));
 
     // models & settings (GUI uses these; apiKey never returned by settings.get)
     this.rpc.set(Methods.SettingsGet, () => {
@@ -883,6 +897,32 @@ export class Gateway {
           "cache-control": "no-store",
         });
         res.end(mdText);
+        return;
+      }
+      if (url.pathname === "/file") {
+        const fctx = this.#checkAuth(req);
+        if (!fctx) { res.writeHead(401); res.end("unauthorized"); return; }
+        const fp = url.searchParams.get("path") ?? "";
+        if (!fp) { res.writeHead(400); res.end("path required"); return; }
+        let st: ReturnType<typeof statSync>;
+        try { st = statSync(fp); } catch { res.writeHead(404); res.end("not found: " + fp); return; }
+        if (!st.isFile()) { res.writeHead(400); res.end("not a file"); return; }
+        if (st.size > 200 * 1024 * 1024) { res.writeHead(413); res.end("file too large (max 200MB)"); return; }
+        const ext = extname(fp).toLowerCase();
+        const MIME: Record<string, string> = {
+          ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".flac": "audio/flac", ".aac": "audio/aac", ".opus": "audio/opus",
+          ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+          ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8", ".json": "application/json", ".csv": "text/csv; charset=utf-8",
+          ".js": "text/javascript; charset=utf-8", ".ts": "text/plain; charset=utf-8", ".py": "text/plain; charset=utf-8", ".yaml": "text/plain; charset=utf-8", ".yml": "text/plain; charset=utf-8",
+          ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".xml": "application/xml", ".log": "text/plain; charset=utf-8",
+        };
+        const inline = url.searchParams.get("download") !== "1";
+        res.writeHead(200, {
+          "content-type": MIME[ext] ?? "application/octet-stream",
+          ...(inline ? {} : { "content-disposition": "attachment; filename=" + JSON.stringify(basename(fp)) }),
+          "cache-control": "no-store",
+        });
+        res.end(readFileSync(fp));
         return;
       }
       if (url.pathname === "/api/voice/tts") {

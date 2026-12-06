@@ -114,6 +114,18 @@
     log.scrollTop = log.scrollHeight;
     return b;
   }
+  function fileCardHtml(f) {
+    var token = localStorage.getItem("oh.token") || "";
+    var url = f.url + (token ? (f.url.indexOf("?") >= 0 ? "&" : "?") + "token=" + encodeURIComponent(token) : "");
+    var sz = f.size >= 1048576 ? (f.size / 1048576).toFixed(1) + " MB" : (f.size >= 1024 ? Math.round(f.size / 1024) + " KB" : f.size + " B");
+    var inner;
+    if (f.kind === "audio") inner = "<audio controls src=" + Q + url + Q + "></audio>";
+    else if (f.kind === "image") inner = "<img src=" + Q + url + Q + " style=" + Q + "max-width:100%;border-radius:8px" + Q + ">";
+    else if (f.kind === "text") inner = "<a href=" + Q + url + Q + " target=_blank>" + esc(f.name) + "</a>";
+    else inner = "<a href=" + Q + url + "&download=1" + Q + " target=_blank>" + esc(f.name) + "</a>";
+    return "<div style=" + Q + "border:1px solid rgba(255,255,255,0.15);border-radius:10px;padding:8px 10px;margin:6px 0" + Q + ">" +
+      "<div style=" + Q + "font-size:12px;opacity:0.8;margin-bottom:4px" + Q + ">" + esc(f.title || f.name) + " · " + sz + "</div>" + inner + "</div>";
+  }
   function streamMain(m) {
     if (!m || !m.node.isConnected) return;
     var md = m.node.querySelector(".md");
@@ -167,6 +179,7 @@
       line.className = "stepline"; line.textContent = stepLabel(d);
       line.title = (JSON.stringify(d.args || {}) + " -> " + String(d.result || "").slice(0, 300));
       var c = det.querySelector("summary .n"); if (c) c.textContent = String(body.querySelectorAll(".stepline").length);
+      if (d.tool === "share_file" && d.result) { try { var rr = JSON.parse(String(d.result)); if (rr && rr.file) { var fc = document.createElement("div"); fc.innerHTML = fileCardHtml(rr.file); var ref2 = m.node.querySelector(".md"); if (ref2 && ref2.parentNode === m.node) ref2.parentNode.insertBefore(fc.firstChild, ref2.nextSibling); else m.node.appendChild(fc); } } catch (err) { } }
     }
   }
   function stopChat() {
@@ -341,6 +354,7 @@
             mt.appendChild(bt);
           }
           if (e.reasoning) { ensureThink({ node: b }).querySelector("pre.tb").textContent = e.reasoning; }
+          if (e.files && e.files.length) { var fhost = document.createElement("div"); fhost.innerHTML = e.files.map(fileCardHtml).join(""); while (fhost.firstChild) b.appendChild(fhost.firstChild); }
           if (e.steps && e.steps.length) {
             var det = document.createElement("details"); det.className = "steps";
             det.innerHTML = "<summary>⚙ Ran <span class=\"n\">" + e.steps.length + "</span> step</summary><div class=\"stepsbody\"></div>";

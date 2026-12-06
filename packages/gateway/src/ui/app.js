@@ -130,7 +130,7 @@
     overview: loadOverview, sessions: loadSessions, minions: loadMinions,
     scheduler: loadScheduler, initiative: loadInitiative, memory: loadMemory, tools: loadTools,
     devices: loadDevices, settings: loadSettings, logs: loadLogs, chat: null, realtime: loadRealtime,
-    projects: loadProjects, self: loadSelf
+    projects: loadProjects, self: loadSelf, connections: loadConnections
   };
   async function loadLogs() {
   var host = $("#v-logs");
@@ -208,11 +208,26 @@ function showView(name) {
     var open = list.some(function (s) { return s.status === "running"; });
     return '<details class="steps"' + (open ? " open" : "") + '><summary>' + esc("\u2699") + ' Ran ' + list.length + " step" + (list.length > 1 ? "s" : "") + "</summary><div class='stepsbody'>" + list.map(stepLine).join("") + "</div></details>";
   }
+  function fileCard(f) {
+    if (!f || !f.path) return "";
+    var tk = encodeURIComponent(window.OH.getToken() || "");
+    var url = f.url + "&token=" + tk;
+    var dl = url + "&download=1";
+    var size = f.size > 1048576 ? (f.size / 1048576).toFixed(1) + " MB" : f.size > 1024 ? Math.round(f.size / 1024) + " KB" : f.size + " B";
+    var inner = "";
+    if (f.kind === "audio") inner = '<audio controls preload="metadata" src="' + url + '"></audio>';
+    else if (f.kind === "image") inner = '<a href="' + url + '" target="_blank"><img class="fileimg" src="' + url + '" alt="' + esc(f.name) + '"></a>';
+    else if (f.kind === "text") inner = '<a class="filelink" href="' + url + '" target="_blank">' + esc(f.name) + '</a>';
+    else inner = '<a class="filelink" href="' + dl + '">' + esc(f.name) + '</a>';
+    return '<div class="filecard"><div class="fch"><span class="fcname">' + esc(f.title || f.name) + '</span><span class="dim" style="font-size:11px">' + esc(f.kind) + ' · ' + size + '</span></div>' + inner + '<div class="fcact"><a class="ghost" href="' + dl + '">download</a> <a class="ghost" href="' + url + '" target="_blank">open</a></div></div>';
+  }
+
   function bubbleFor(e) {
     var tools = (e.tools || []).map(function (t) { return '<span class="badge">' + esc(t) + "</span>" }).join("");
     var bbl = bubble(e.role, md(e.text), { mline: "<span>" + fmtT(e.ts) + "</span>" + tools });
     var sh = stepsHost(e);
     if (sh) { var d = document.createElement("div"); d.innerHTML = sh; bbl.insertBefore(d.firstChild, bbl.querySelector(".md")); }
+    if (e.files && e.files.length) { var fh = document.createElement("div"); fh.innerHTML = e.files.map(fileCard).join(""); var mdel = bbl.querySelector(".md"); if (mdel && mdel.nextSibling) bbl.insertBefore(fh, mdel.nextSibling); else bbl.appendChild(fh); }
     if (e.reasoning) {
       var thk = document.createElement("details"); thk.className = "think";
       thk.innerHTML = "<summary>Thoughts</summary><pre>" + esc(e.reasoning) + "</pre>";
@@ -1004,6 +1019,25 @@ function showView(name) {
       try { await rpc('projects.linkSession', { id: pid, sessionId: sid }); toast('session linked'); loadProjects(); } catch (e) { toast(String(e), 'err'); }
     };
   }
+  async function loadConnections() {
+    var host = $('#v-connections');
+    try {
+      var res = await rpc('connections.list', {}) || {};
+      var conns = res.connections || [];
+      var rows = conns.length ? conns.map(function (c) {
+        var cfg = Object.entries(c.config || {}).map(function (kv) { return '<div style="font-size:11px" class="dim">' + esc(kv[0]) + ': ' + esc(String(kv[1])) + '</div>'; }).join('');
+        return '<tr><td><strong>' + esc(c.name) + '</strong><div class="dim" style="font-size:11px">' + esc(c.kind) + '</div></td>' +
+          '<td class="dim" style="max-width:300px">' + esc(c.details || '') + '</td>' +
+          '<td>' + esc(c.status) + '</td>' +
+          '<td class="dim" style="max-width:220px">' + cfg + '</td>' +
+          '<td><span class="dim" style="font-size:11px">' + esc(c.createdBy || 'model') + '</span></td></tr>';
+      }).join('') : '<tr><td colspan="5" class="dim">no connections configured — ask Ordis to set one up (e.g. "configure github with my token")</td></tr>';
+      host.innerHTML =
+        '<h2 class="sec">Connections</h2>' +
+        '<p class="dim" style="margin:0 0 12px">Integrations between the harness and external services (GitHub, calendar, email...). Configured by the model via connection tools — secrets are stored locally and masked here.</p>' +
+        '<table><tr><th>name</th><th>details</th><th>status</th><th>config</th><th>by</th></tr>' + rows + '</table>';
+    } catch (e) { host.innerHTML = '<div class="empty">' + esc(String(e)) + '</div>'; }
+  }
   async function loadProjects() {
     var host = $('#v-projects');
     try {
@@ -1633,6 +1667,7 @@ function showView(name) {
             var prev = null;
             for (var i = host.children.length - 1; i >= 0; i--) { if (host.children[i].dataset.sig === sig) { prev = host.children[i]; break } }
             var line = document.createElement("div"); line.className = "stepline"; line.dataset.sig = sig;
+            if (data.status !== "running" && data.tool === "share_file" && typeof data.result === "string" && data.result.charAt(0) === "{") { try { var fr = JSON.parse(data.result); if (fr && fr.file) { var fc = document.createElement("div"); fc.innerHTML = fileCard(fr.file); var tgt = tb.querySelector(".md"); if (tgt && tgt.nextSibling) tb.insertBefore(fc.firstChild, tgt.nextSibling); else tb.appendChild(fc.firstChild); } } catch (e2) {} }
             if (data.status === "running") { line.classList.add("run"); line.textContent = "\u25d0 " + data.tool; if (prev) prev.replaceWith(line); else host.appendChild(line); }
             else { line.innerHTML = stepLine(data); if (prev) prev.replaceWith(line); else host.appendChild(line); }
             var nEl = det.querySelector(".n"); if (nEl) nEl.textContent = String(host.children.length);
