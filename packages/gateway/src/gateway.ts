@@ -3,7 +3,7 @@ import { createServer as createSecureServer } from "node:https";
 import { WebSocketServer, WebSocket } from "ws";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { homedir, hostname, platform, arch } from "node:os";
+import { homedir, hostname, platform, arch, tmpdir } from "node:os";
 import { join, resolve, extname, basename } from "node:path";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -904,6 +904,11 @@ export class Gateway {
         if (!fctx) { res.writeHead(401); res.end("unauthorized"); return; }
         const fp = url.searchParams.get("path") ?? "";
         if (!fp) { res.writeHead(400); res.end("path required"); return; }
+        // only expose files the model/harness actually produced or referenced: home, tmp, and the gateway data dir
+        const allowedRoots = [homedir(), tmpdir(), dataDirOf(dataDir)];
+        const resolved = resolve(fp);
+        const allowed = allowedRoots.some((root) => resolved === resolve(root) || resolved.startsWith(resolve(root) + "/"));
+        if (!allowed) { res.writeHead(403); res.end("path not allowed (only home, tmp and the gateway data dir)"); return; }
         let st: ReturnType<typeof statSync>;
         try { st = statSync(fp); } catch { res.writeHead(404); res.end("not found: " + fp); return; }
         if (!st.isFile()) { res.writeHead(400); res.end("not a file"); return; }
