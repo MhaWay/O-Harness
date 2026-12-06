@@ -905,7 +905,7 @@ export class Gateway {
         const fp = url.searchParams.get("path") ?? "";
         if (!fp) { res.writeHead(400); res.end("path required"); return; }
         // only expose files the model/harness actually produced or referenced: home, tmp, and the gateway data dir
-        const allowedRoots = [homedir(), tmpdir(), dataDirOf(dataDir)];
+        const allowedRoots = [homedir(), tmpdir(), this.#dataDir];
         const resolved = resolve(fp);
         const allowed = allowedRoots.some((root) => resolved === resolve(root) || resolved.startsWith(resolve(root) + "/"));
         if (!allowed) { res.writeHead(403); res.end("path not allowed (only home, tmp and the gateway data dir)"); return; }
