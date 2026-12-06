@@ -19,6 +19,8 @@ export interface Session {
   pinned?: boolean;
   /** Soft-hidden: kept out of list() unless includeArchived (sessions stay fully readable/usable). */
   archived?: boolean;
+  /** Session role: chat (default), dot (dots-style worker) or core (Ordis). Set at create. */
+  kind?: string;
 }
 
 export class SessionsStore {
@@ -44,8 +46,8 @@ export class SessionsStore {
     if (s) atomicWrite(this.#path(id), JSON.stringify(s), 0o600);
   }
 
-  create(title: string, id?: string): Session {
-    const s: Session = { id: id ?? randomUUID().slice(0, 8), title: title || "session", createdAt: Date.now(), entries: [] };
+  create(title: string, id?: string, kind?: string): Session {
+    const s: Session = { id: id ?? randomUUID().slice(0, 8), title: title || "session", createdAt: Date.now(), entries: [], ...(kind ? { kind } : {}) };
     this.#sessions.set(s.id, s);
     this.#persist(s.id);
     return s;
@@ -66,6 +68,7 @@ export class SessionsStore {
         pinned: !!s.pinned,
         archived: !!s.archived,
         count: s.entries.length,
+        kind: s.kind || "chat",
         lastEntry: s.entries.length ? s.entries[s.entries.length - 1] : undefined,
       }));
   }
@@ -146,6 +149,17 @@ export class SessionsStore {
   }
 
   /** Rename a session; empty title keeps the current one. Returns false if unknown. */
+  /** Stamp a session kind (chat/dot/core) and optionally retitle; persists. Returns false if missing. */
+  markKind(id: string, kind: string, title?: string): boolean {
+    const s = this.#sessions.get(id);
+    if (!s) return false;
+    s.kind = kind;
+    const t = String(title ?? '').trim().slice(0, 80);
+    if (t) s.title = t;
+    this.#persist(id);
+    return true;
+  }
+
   rename(id: string, title: string): boolean {
     const s = this.#sessions.get(id);
     if (!s) return false;

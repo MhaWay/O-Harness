@@ -324,7 +324,8 @@ export class Gateway {
     });
     this.rpc.set(Methods.SessionsCreate, (p) => {
       const title = typeof p?.title === "string" ? p.title : "session";
-      const s = this.sessions.create(title, typeof p?.id === "string" ? p.id : undefined);
+      const kind = typeof p?.kind === "string" && ["chat", "dot", "core"].includes(p.kind) ? p.kind : undefined;
+      const s = this.sessions.create(title, typeof p?.id === "string" ? p.id : undefined, kind);
       this.#broadcastEvent("sessions.changed", { sessionId: s.id });
       return s;
     });
@@ -371,7 +372,8 @@ export class Gateway {
         ...(typeof p?.limit === "number" ? { limit: Math.max(1, Math.min(200, p.limit)) } : {}),
       });
     });
-    if (!this.sessions.get("main")) this.sessions.create("main", "main");
+    if (!this.sessions.get("main")) this.sessions.create("Ordis", "main", "core");
+    else { const ms = this.sessions.get("main"); if (ms.kind !== "core") this.sessions.markKind("main", "core", ms.title === "main" ? "Ordis" : undefined); }
 
     // memory: ADD-only store, bitemporal, hybrid retrieval (see packages/core/src/memory.ts)
     this.rpc.set(Methods.MemoryAdd, (p) => {
@@ -442,6 +444,7 @@ export class Gateway {
           model: p?.model ? String(p.model) : undefined,
           signal: ac.signal,
           sourceDevice: (p && typeof p.deviceId === "string" ? p.deviceId : (ctx && typeof ctx.deviceId === "string" ? ctx.deviceId : undefined)),
+          persona: (this.sessions.get(sessionId)?.kind === "dot" ? "dot" : this.sessions.get(sessionId)?.kind === "core" ? "core" : undefined),
         });
       } finally {
         if (this.#chatAborts.get(sessionId) === ac) this.#chatAborts.delete(sessionId);
@@ -465,6 +468,7 @@ export class Gateway {
           model: p?.model ? String(p.model) : undefined,
           signal: ac.signal,
           sourceDevice: (p && typeof p.deviceId === "string" ? p.deviceId : (ctx && typeof ctx.deviceId === "string" ? ctx.deviceId : undefined)),
+          persona: (this.sessions.get(sessionId)?.kind === "dot" ? "dot" : this.sessions.get(sessionId)?.kind === "core" ? "core" : undefined),
         });
         if (!r) return { ok: false, reason: "nothing to regenerate" };
         return { ok: true, text: r.text, dropped: r.dropped };

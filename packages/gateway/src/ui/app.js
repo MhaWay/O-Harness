@@ -251,8 +251,26 @@ function showView(name) {
     log.scrollTop = log.scrollHeight - prevScroll;
     chatLoadingEarlier = false;
   }
+  function renderChatHead() {
+    var el = document.querySelector("#chatHead"); if (!el) return;
+    var ss = (S.sessions || []).filter(function (x) { return !x.archived; });
+    var core = ss.filter(function (x) { return x.kind === "core"; })[0] || ss[0];
+    var dots = ss.filter(function (x) { return x.kind === "dot"; });
+    var h = "<span class='chname'></span>";
+    el.innerHTML = h;
+    var nm = el.querySelector(".chname");
+    if (nm) nm.textContent = core ? String(core.title || "Ordis") : "Ordis";
+    if (dots.length) {
+      var dd = document.createElement("span");
+      dd.className = "chdots";
+      dd.textContent = "dots: " + dots.length;
+      dd.title = "dedicated worker sessions (dots). Ordis can create and manage them.";
+      el.appendChild(dd);
+    }
+  }
   async function openChat(sessionId) {
     S.session = sessionId;
+    renderChatHead();
     renderMiniSessions();
     chatEarliest = 0;
     var log = $("#chatLog"); log.innerHTML = "";
@@ -632,6 +650,7 @@ function showView(name) {
     S.minions.forEach(function (m) { if (m.sessionId) skip[m.sessionId] = 1 });
     var chatSessions = S.sessions.filter(function (s) { return !skip[s.id] && s.chat !== false && !s.archived });
     chatSessions.sort(function (a, b) { return ((b.lastActiveAt || b.createdAt) || 0) - ((a.lastActiveAt || a.createdAt) || 0) });
+    chatSessions.sort(function (a, b) { return (a.kind === "core" ? -1 : 0) - (b.kind === "core" ? -1 : 0) });
     host.innerHTML = chatSessions.slice(0, 12).map(function (s) {
       return '<div class="srow ' + (s.id === S.session ? "on" : "") + '" data-open="' + esc(s.id) + '" title="' + esc(String(s.lastMessage || s.title || s.id)) + '">' + esc(s.title || s.id) + "</div>";
     }).join("") || '<div class="dim" style="padding:6px 8px">none yet</div>';
@@ -1470,6 +1489,7 @@ function showView(name) {
       renderModelPill();
       await loadSessionsCount();
       if (!S.loaded) { S.loaded = true; await openChat(S.session); showView("chat") }
+      renderChatHead();
     };
     window.OH.onClose = function () { $("#connDot").classList.remove("on"); if (everOpen) setOffline(true) };
     function showGate(msg) {

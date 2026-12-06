@@ -17,8 +17,13 @@ export interface ChatOptions {
   /** Connected devices (live): environment map + per-device tool defs. */
   devices?: () => { id: string; name: string; kind: string; status?: string; capabilities?: string[]; meta?: Record<string, unknown> }[];
   host?: () => { platform: string; arch: string; hostname: string };
+  /** Persona for this chat: core = Ordis (main assistant), dot = dots-style worker. */
+  persona?: "core" | "dot";
 }
 
+/** Persona prompts selected by session kind (core = Ordis, dot = dots-style worker). */
+const CORE_PERSONA = "You are Ordis, the main O-Harness assistant running on the user’s own hardware (gateway + devices + minions). You can do anything the user asks and you administer the dots (dedicated worker sessions) and minions: create/list/inspect/kill them, schedule them, manage devices, settings, memory and logs. When asked for bigger work, offer to delegate it to a dot or minion. ";
+const DOT_PERSONA = "You are a dot: a dedicated O-Harness worker session, in the spirit of always-on AI agents. You own this conversation and its task. Work autonomously with your tools until the task is done, report progress clearly, and ask the user only when genuinely blocked. You can be asked by Ordis (the main assistant) or directly by the user. ";
 const CHAT_SYSTEM = "You are O-Harness, a personal assistant running on the user's own hardware (gateway + devices + minions). " +
   "You can act: use tools to check things (exec, read_file, write_file), consult memory (memory_search), save durable facts (memory_add), " +
   "or call device tools named <deviceId>:<tool> (the device owner may be asked to approve). Prefer action over speculation; when something " +
@@ -70,7 +75,31 @@ const LOCAL_TOOLS = [
     description: "Correct or replace durable memory: adds a new memory and supersedes the one with the given id. Find ids with memory_search first. Args: {text, subject?, id?}",
     parameters: { type: "object", properties: { text: { type: "string" }, subject: { type: "string" }, id: { type: "string" } }, required: ["text"] },
   },
-];
+  {
+    name: "dot_list",
+    description: "List dedicated dot sessions (kind=dot) with their status and last message. Use to administer your dots.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "dot_create",
+    description: "Create a dedicated dot session for a task (dots-style worker). Args: {title, task}. The dot gets its own session, persona and tool loop; message it via dot_message.",
+    parameters: { type: "object", properties: { title: { type: "string" }, task: { type: "string" } }, required: ["task"] },
+  },
+  {
+    name: "dot_message",
+    description: "Send a message to a dot session (runs its tool loop autonomously). Args: {sessionId, message}.",
+    parameters: { type: "object", properties: { sessionId: { type: "string" }, message: { type: "string" } }, required: ["sessionId", "message"] },
+  },
+  {
+    name: "dot_status",
+    description: "Read a dot session: recent entries (last N) and status. Args: {sessionId, limit?}.",
+    parameters: { type: "object", properties: { sessionId: { type: "string" }, limit: { type: "number" } }, required: ["sessionId"] },
+  },
+  {
+    name: "dot_kill",
+    description: "Archive (retire) a dot session. Args: {sessionId}.",
+    parameters: { type: "object", properties: { sessionId: { type: "string" } }, required: ["sessionId"] },
+  }];
 
 export interface ChatToolStep { tool: string; args: unknown; result: string }
 
@@ -79,7 +108,7 @@ export class ChatRuntime {
   constructor(opts: ChatOptions) { this.#opts = opts; }
 
   /** Send a user message into a session and get the assistant reply (runs a bounded tool loop; appends both roles to the session log). */
-  async chat(sessionId: string, message: string, opts: { effort?: "none" | "low" | "medium" | "xhigh"; model?: string; signal?: AbortSignal; sourceDevice?: string } = {}): Promise<{ text: string; entries: number; toolSteps?: ChatToolStep[] }> {
+  async chat(sessionId: string, message: string, opts: { effort?: "none" | "low" | "medium" | "xhigh"; model?: string; signal?: AbortSignal; sourceDevice?: string; persona?: "core" | "dot" } = {}): Promise<{ text: string; entries: number; toolSteps?: ChatToolStep[] }> {
     const s = this.#opts.sessions.get(sessionId);
     if (!s) throw new Error("unknown session: " + sessionId);
     const resolved = this.#opts.settings.resolveDefault();
@@ -159,7 +188,7 @@ export class ChatRuntime {
     }
     const environment = envLines.length ? "ENVIRONMENT (where you and the user are):" + "\n" + envLines.join("\n") + "\n\n" : "";
     const messages: any[] = [
-      { role: "system", content: CHAT_SYSTEM + "\n\n" + environment + contextBlock },
+      { role: "system", content: ((opts.persona ?? this.#opts.persona) === "dot" ? DOT_PERSONA : (opts.persona ?? this.#opts.persona) === "core" ? CORE_PERSONA : CHAT_SYSTEM) + "\n\n" + environment + contextBlock },
       ...history,
     ];
 
@@ -262,6 +291,28 @@ export class ChatRuntime {
               try { content = await this.#runProcess(args); } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "memory_update") {
               try { content = this.#opts.memory.add({ text: String(args.text), subject: args.subject ?? "user" }, { supersedeIds: args.id ? [String(args.id)] : [] }); } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "dot_list") {
+              try { const ds = this.#opts.sessions.list({}).filter(function (x) { return x.kind === 'dot'; }); content = ds.map(function (x) { return { id: x.id, title: x.title, lastActiveAt: x.lastActiveAt, archived: x.archived }; }); } catch (err) { content = 'tool error: ' + String(err); }
+            } else if (name === "dot_create") {
+              try { const title = String(args.title ?? "dot"); const ns = this.#opts.sessions.create(title, undefined, "dot"); content = { sessionId: ns.id, title: ns.title }; if (args.task) { const r2 = await this.chat(ns.id, String(args.task), {}); content = { sessionId: ns.id, title: ns.title, reply: String(r2.text ?? "").slice(0, 500) }; } } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "dot_message") {
+              try { const r2 = await this.chat(String(args.sessionId), String(args.message), {}); content = { reply: String(r2.text ?? "").slice(0, 800) }; } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "dot_status") {
+              try {
+                const ds = this.#opts.sessions.get(String(args.sessionId));
+                if (!ds) { content = { error: 'unknown session' }; }
+                else {
+                  const lim = Number(args.limit ?? 6);
+                  const ents = ds.entries.slice(-lim).map(function (e) {
+                    var t = undefined;
+                    if (e.kind === 'chat' && e.data && typeof e.data === 'object') t = String((e.data as Record<string, unknown>).text ?? '');
+                    return { seq: e.seq, from: e.from, kind: e.kind, text: t };
+                  });
+                  content = { id: ds.id, title: ds.title, kind: ds.kind, archived: !!ds.archived, entries: ents };
+                }
+              } catch (err) { content = 'tool error: ' + String(err); }
+            } else if (name === "dot_kill") {
+              try { content = { ok: this.#opts.sessions.archive(String(args.sessionId), true) }; } catch (err) { content = "tool error: " + String(err); }
             } else {
               content = "unknown tool: " + name;
             }
@@ -341,7 +392,7 @@ export class ChatRuntime {
    * (it is re-sent through chat(), so the user turn is re-appended once), then run again.
    * Returns null when the session has no user message. `dropped` = entries removed.
    */
-  async regenerate(sessionId: string, opts: { effort?: "none" | "low" | "medium" | "xhigh"; model?: string; signal?: AbortSignal; sourceDevice?: string } = {}): Promise<{ text: string; dropped: number } | null> {
+  async regenerate(sessionId: string, opts: { effort?: "none" | "low" | "medium" | "xhigh"; model?: string; signal?: AbortSignal; sourceDevice?: string; persona?: "core" | "dot" } = {}): Promise<{ text: string; dropped: number } | null> {
     const s = this.#opts.sessions.get(sessionId);
     if (!s) throw new Error("unknown session: " + sessionId);
     let idx = -1;
