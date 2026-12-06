@@ -419,11 +419,11 @@ export async function main(args: string[]): Promise<void> {
     }
     if (sub === "save") {
       const patch: Record<string, unknown> = {};
-      const asrUrl = flag(vargs, "asr-url"); const ttsUrl = flag(vargs, "tts-url");
+      const asrUrl = flag(vargs, "asr-url"); const ttsUrl = flag(vargs, "tts-url"); const ttsProvider = flag(vargs, "tts-provider"); const ttsModel = flag(vargs, "tts-model"); const ttsVoice = flag(vargs, "tts-voice");
       const rtUrl = flag(vargs, "rt-url"); const vname = flag(vargs, "voice");
       const auto = flag(vargs, "auto-speak"); const lang = flag(vargs, "language");
       if (asrUrl) patch.asr = { url: asrUrl };
-      if (ttsUrl) patch.tts = { url: ttsUrl };
+      if (ttsUrl || ttsProvider || ttsModel || ttsVoice) { patch.tts = { ...(patch.tts || {}) }; if (ttsUrl) patch.tts.url = ttsUrl; if (ttsProvider) patch.tts.provider = ttsProvider; if (ttsModel) patch.tts.model = ttsModel; if (ttsVoice) patch.tts.voice = ttsVoice; }
       if (lang) { patch.asr = { ...(patch.asr || {}), language: lang }; patch.tts = { ...(patch.tts || {}), language: lang }; }
       if (rtUrl || vname) patch.realtime = { ...(rtUrl ? { url: rtUrl } : {}), ...(vname ? { voice: vname } : {}) };
       if (auto) patch.autoSpeak = auto === "on" || auto === "true" || auto === "1";

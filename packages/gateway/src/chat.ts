@@ -136,7 +136,7 @@ export class ChatRuntime {
   constructor(opts: ChatOptions) { this.#opts = opts; }
 
   /** Send a user message into a session and get the assistant reply (runs a bounded tool loop; appends both roles to the session log). */
-  async chat(sessionId: string, message: string, opts: { effort?: "none" | "low" | "medium" | "xhigh"; model?: string; signal?: AbortSignal; sourceDevice?: string; persona?: "core" | "dot" } = {}): Promise<{ text: string; entries: number; toolSteps?: ChatToolStep[] }> {
+  async chat(sessionId: string, message: string, opts: { effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"; model?: string; signal?: AbortSignal; sourceDevice?: string; persona?: "core" | "dot" } = {}): Promise<{ text: string; entries: number; toolSteps?: ChatToolStep[] }> {
     const s = this.#opts.sessions.get(sessionId);
     if (!s) throw new Error("unknown session: " + sessionId);
     const resolved = this.#opts.settings.resolveDefault();
@@ -532,7 +532,7 @@ export class ChatRuntime {
    * (it is re-sent through chat(), so the user turn is re-appended once), then run again.
    * Returns null when the session has no user message. `dropped` = entries removed.
    */
-  async regenerate(sessionId: string, opts: { effort?: "none" | "low" | "medium" | "xhigh"; model?: string; signal?: AbortSignal; sourceDevice?: string; persona?: "core" | "dot" } = {}): Promise<{ text: string; dropped: number } | null> {
+  async regenerate(sessionId: string, opts: { effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"; model?: string; signal?: AbortSignal; sourceDevice?: string; persona?: "core" | "dot" } = {}): Promise<{ text: string; dropped: number } | null> {
     const s = this.#opts.sessions.get(sessionId);
     if (!s) throw new Error("unknown session: " + sessionId);
     let idx = -1;

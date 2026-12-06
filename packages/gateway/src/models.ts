@@ -2,8 +2,8 @@ import { mkdirSync, readFileSync, existsSync } from "node:fs";
 import { atomicWrite } from "@o-harness/core";
 import { join } from "node:path";
 
-export type Effort = "none" | "low" | "medium" | "xhigh";
-export const EFFORTS: Effort[] = ["none", "low", "medium", "xhigh"];
+export type Effort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export const EFFORTS: Effort[] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 export interface ModelEntry {
   id: string;
@@ -43,7 +43,7 @@ function seed(): Settings {
       id: "spark-local",
       name: "Spark (local vllm)",
       baseUrl: "http://127.0.0.1:8000/v1",
-      models: [{ id: "qwen3.8-flash-next-a5b", reasoningEfforts: [...EFFORTS] }],
+      models: [{ id: "qwen4-35b-a3b", reasoningEfforts: [...EFFORTS] }],
       extra: {},
     }],
     default: { providerId: "spark-local", modelId: "qwen3.8-flash-next-a5b", effort: "none" },
@@ -99,6 +99,29 @@ export class SettingsStore {
     const model = provider?.models.find((m) => m.id === modelId);
     return provider && model ? { provider, model } : undefined;
   }
+}
+
+/** Probe a provider for supported reasoning_effort values. Tries an invalid effort and
+ *  parses the allowed set from the error message; falls back to the static EFFORTS list. */
+export async function fetchReasoningEfforts(baseUrl: string, apiKey?: string): Promise<Effort[]> {
+  const base = baseUrl.replace(/\/+$/, "");
+  const url = /\/(v1|api)$/i.test(base) ? base + "/chat/completions" : base + "/v1/chat/completions";
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(apiKey ? { authorization: "Bearer " + apiKey } : {}) },
+      body: JSON.stringify({ model: "__probe__", messages: [], reasoning_effort: "__invalid__" }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.status < 400) return [...EFFORTS];
+    const text = (await res.text()).slice(0, 600);
+    const m = text.match(/reasoning_effort.*?\[([^\]]+)\]/i) ?? text.match(/\[([^\]]+)\].*?reasoning_effort/i);
+    if (m) {
+      const found = m[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, "")).filter((s) => (EFFORTS as string[]).includes(s)) as Effort[];
+      if (found.length) return found;
+    }
+  } catch { /* fall through */ }
+  return [...EFFORTS];
 }
 
 /** Fetch model ids from an OpenAI-compatible endpoint (also handles routers that expose /api/... paths). */

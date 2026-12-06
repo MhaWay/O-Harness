@@ -291,7 +291,7 @@ function showView(name) {
     ["help", "list commands"],
     ["new", "start a new session"],
     ["rename <t>", "rename current session"],
-    ["thinking <l>", "effort: none|low|medium|xhigh"],
+    ["thinking <l>", "effort: none|minimal|low|medium|high|xhigh|max"],
     ["models", "show configured models"],
     ["memory <q>", "search durable memory"],
     ["export", "download session markdown"],
@@ -335,7 +335,7 @@ function showView(name) {
     if (cmd === "help") { slashInfo("<b>slash commands</b><br>" + SLASH.map(function (c) { return "/<b>" + c[0] + "</b> <span class='dim'>" + c[1] + "</span>" }).join("<br>")); return true }
     if (cmd === "new") { var s = await rpc("sessions.create", { title: "chat " + fmtT(Date.now()) }); await loadSessionsCount(); await openChat(s.id); showView("chat"); slashInfo("started session " + esc(String(s.id).slice(0, 8))); return true }
     if (cmd === "rename") { if (!arg) { slashInfo("usage: /rename &lt;title&gt;"); return true } await rpc("sessions.rename", { id: S.session, title: arg }); await loadSessionsCount(); slashInfo("renamed session to <b>" + esc(arg) + "</b>"); return true }
-    if (cmd === "thinking") { var lv = arg.toLowerCase(); var sel = $("#effortSel"); if (["none", "low", "medium", "xhigh"].indexOf(lv) < 0 || !sel) { slashInfo("usage: /thinking none|low|medium|xhigh"); return true } sel.value = lv; toast("thinking: " + lv, "ok"); slashInfo("effort set to <b>" + lv + "</b>"); return true }
+    if (cmd === "thinking") { var lv = arg.toLowerCase(); var sel = $("#effortSel"); if (["none", "minimal", "low", "medium", "high", "xhigh", "max"].indexOf(lv) < 0 || !sel) { slashInfo("usage: /thinking none|minimal|low|medium|high|xhigh|max"); return true } sel.value = lv; toast("thinking: " + lv, "ok"); slashInfo("effort set to <b>" + lv + "</b>"); return true }
     if (cmd === "models") { var st = await rpc("settings.get", {}); var lines = []; (st.providers || []).forEach(function (p) { (p.models || []).forEach(function (mod) { lines.push(mod.id === ((st.default || {}).modelId) ? "<b>" + esc(mod.id) + "</b> (" + esc(p.id) + ")" : esc(mod.id) + " <span class='dim'>" + esc(p.id) + "</span>") }) }); slashInfo(lines.length ? lines.join("<br>") : "no models configured"); return true }
     if (cmd === "memory") { if (!arg) { slashInfo("usage: /memory &lt;query&gt;"); return true } var hits = (await rpc("memory.search", { query: arg, limit: 8 })) || []; var out = hits.map(function (h) { var t = (h.memory && h.memory.text) || h.text || ""; return "· " + esc(String(t).slice(0, 160)) }).join("<br>"); slashInfo(hits.length ? out : "no memory matches <i>" + esc(arg) + "</i>"); return true }
     if (cmd === "export") { var a = document.createElement("a"); a.href = "/sessions/export?session=" + encodeURIComponent(S.session) + "&token=" + encodeURIComponent(window.OH.getToken()); a.download = S.session + ".md"; document.body.appendChild(a); a.click(); a.remove(); slashInfo("downloading " + esc(String(S.session)) + ".md"); return true }
@@ -668,7 +668,7 @@ function showView(name) {
     var prov = (st.providers || []).filter(function (p) { return p.id === def.providerId })[0];
     el.textContent = (def.modelId ? String(def.modelId) : "no model") + (def.effort && def.effort !== "none" ? " \u00b7 thinking: " + def.effort : "");
     el.title = (prov ? (prov.name || prov.id) + " / " : "") + "click Settings to change";
-    var es = $("#effortSel"); if (es && st.default) es.value = ["none", "low", "medium", "xhigh"].indexOf(def.effort) >= 0 ? def.effort : "none";
+    var es = $("#effortSel"); if (es && st.default) es.value = ["none", "minimal", "low", "medium", "high", "xhigh", "max"].indexOf(def.effort) >= 0 ? def.effort : "none";
   }
   function renderStatusFoot() {
     var el = $("#statusFoot"); if (!el) return;
@@ -1096,9 +1096,9 @@ function showView(name) {
     } catch (e) { host.innerHTML = '<div class="empty">' + esc(String(e)) + "</div>" }
   }
   function voiceSectionHtml() {
-    return "<h3 style='margin:16px 0 8px'>Voice (LFM3)</h3>" +
+    return "<h3 style='margin:16px 0 8px'>Voice</h3>" +
       "<div class='row'><span style='width:130px' class='dim'>dictation / asr</span><input id='vAsrUrl' style='width:280px' placeholder='http://127.0.0.1:8023'><label style='display:flex;gap:6px;align-items:center'><input id='vAsrOn' type='checkbox'> enabled</label></div>" +
-      "<div class='row'><span style='width:130px' class='dim'>tts</span><input id='vTtsUrl' style='width:280px' placeholder='http://127.0.0.1:8023'><label style='display:flex;gap:6px;align-items:center'><input id='vTtsOn' type='checkbox'> enabled</label></div>" +
+      "<div class='row'><span style='width:130px' class='dim'>tts</span><select id='vTtsProvider' style='width:90px'><option value='lfm3'>lfm3</option><option value='zonos3'>zonos3</option></select><input id='vTtsUrl' style='width:220px' placeholder='http://127.0.0.1:8090'><input id='vTtsModel' style='width:100px' placeholder='zonos3'><input id='vTtsVoice' style='width:160px' placeholder='voice id'><label style='display:flex;gap:6px;align-items:center'><input id='vTtsOn' type='checkbox'> enabled</label></div>" +
       "<div class='row'><span style='width:130px' class='dim'>language</span><input id='vLang' style='width:90px' placeholder='italian'></div>" +
       "<div class='row'><span style='width:130px' class='dim'>realtime</span><input id='vRtUrl' style='width:280px' placeholder='ws://127.0.0.1:8024/'><select id='vVoice'><option value='female'>female</option><option value='male'>male</option></select><label style='display:flex;gap:6px;align-items:center'><input id='vAuto' type='checkbox'> auto-speak replies</label></div>" +
       "<div class='row'><button class='ghost' id='vProbe'>test voice services</button><button class='primary' id='vSave'>save voice settings</button><span id='vOut' class='dim'></span></div>";
@@ -1110,7 +1110,10 @@ function showView(name) {
       if ($("#vAsrUrl")) {
         $("#vAsrUrl").value = (v.asr && v.asr.url) || "";
         $("#vAsrOn").checked = !!(v.asr && v.asr.enabled);
+        $("#vTtsProvider").value = (v.tts && v.tts.provider) || "lfm3";
         $("#vTtsUrl").value = (v.tts && v.tts.url) || "";
+        $("#vTtsModel").value = (v.tts && v.tts.model) || "";
+        $("#vTtsVoice").value = (v.tts && v.tts.voice) || "";
         $("#vTtsOn").checked = !!(v.tts && v.tts.enabled);
         $("#vLang").value = (v.asr && v.asr.language) || "italian";
         $("#vRtUrl").value = (v.realtime && v.realtime.url) || "";
@@ -1248,7 +1251,7 @@ function showView(name) {
     if (vs) vs.onclick = async function () {
       var cfg = {
         asr: { enabled: $("#vAsrOn").checked, url: $("#vAsrUrl").value.trim(), language: $("#vLang").value.trim() || "italian" },
-        tts: { enabled: $("#vTtsOn").checked, url: $("#vTtsUrl").value.trim(), language: $("#vLang").value.trim() || "italian" },
+        tts: { enabled: $("#vTtsOn").checked, url: $("#vTtsUrl").value.trim(), language: $("#vLang").value.trim() || "italian", provider: $("#vTtsProvider").value, model: $("#vTtsModel").value.trim(), voice: $("#vTtsVoice").value.trim() },
         realtime: { enabled: !!$("#vRtUrl").value.trim(), url: $("#vRtUrl").value.trim(), voice: $("#vVoice").value },
         autoSpeak: $("#vAuto").checked
       };
@@ -1279,7 +1282,7 @@ function showView(name) {
       fillModel($("#defModel"), names, def.modelId || (names.length ? names[0] : ""));
     }
     defModels();
-    var defE = $("#defEffort"); if (defE) defE.value = ["none", "low", "medium", "xhigh"].indexOf(def.effort) >= 0 ? def.effort : "none";
+    var defE = $("#defEffort"); if (defE) defE.value = ["none", "minimal", "low", "medium", "high", "xhigh", "max"].indexOf(def.effort) >= 0 ? def.effort : "none";
     defProv.onchange = function () { def.modelId = null; defModels() };
     $("#addProv").onclick = function () {
       var id = prompt("provider id (lowercase, unique)", "my-provider"); if (!id) return;
@@ -1301,7 +1304,7 @@ function showView(name) {
           var list = (models && models.models ? models.models : models) || [];
           var names = list.map(function (x) { return typeof x === "string" ? x : x.id });
           var pp = S.settings.providers[i]; var oldm = {}; (pp.models || []).forEach(function (x) { if (x && x.id) oldm[x.id] = x });
-          pp.models = names.map(function (n) { return oldm[n] || { id: n, reasoningEfforts: ["none", "low", "medium", "xhigh"] } }); delete pp.modelId;
+          pp.models = names.map(function (n) { return oldm[n] || { id: n, reasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"] } }); delete pp.modelId;
           fillModel(tr.querySelector("[data-f=model]"), names, names[0]);
           tr.querySelector("[data-f=models]").textContent = names.length + " fetched";
         } catch (e) { toast(String(e), "err"); tr.querySelector("[data-f=models]").textContent = "failed" }
@@ -1327,7 +1330,7 @@ function showView(name) {
         var names = (sel && sel.options.length) ? [].slice.call(sel.options).map(function (o) { return o.value }) : [];
         if (names.length) {
           var oldm2 = {}; (p.models || []).forEach(function (x) { if (x && x.id) oldm2[x.id] = x });
-          p.models = names.map(function (n) { return oldm2[n] || { id: n, reasoningEfforts: ["none", "low", "medium", "xhigh"] } });
+          p.models = names.map(function (n) { return oldm2[n] || { id: n, reasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"] } });
           delete p.modelId;
         }
       });

@@ -15,7 +15,7 @@ import { ProjectRuntime } from './projects.ts';
 import { SelfRuntime } from './self.ts';
 import { ToolBroker, type OfferedTool } from "./toolbroker.ts";
 import { ensureOverlay } from "./overlay.ts";
-import { SettingsStore, fetchProviderModels, chatOnce, EFFORTS, type Settings, type Effort } from "./models.ts";
+import { SettingsStore, fetchProviderModels, fetchReasoningEfforts, chatOnce, EFFORTS, type Settings, type Effort } from "./models.ts";
 import { WEBUI_HTML } from "./webui.ts";
 import { AuthStore, parseCookie, sessionCookieValue, clearCookieValue, userInfoSub, COOKIE_NAME, type OAuthProviderCfg } from "./auth.ts";
 import { runBackup, listBackups, restoreBackup } from "./backup.ts";
@@ -704,7 +704,7 @@ export class Gateway {
     this.rpc.set(Methods.VoiceSpeak, async (p) => {
       const text = String(p?.text ?? "").trim();
       if (!text) throw new Error("voice.speak: text required");
-      const wav = await voiceTts(this.voice.get().tts.url, text);
+      const wav = await voiceTts(this.voice.get().tts, text);
       return { ok: true, format: "wav", audio: Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength).toString("base64") };
     });
     this.rpc.set(Methods.VoiceAsr, async (p) => {
@@ -761,7 +761,7 @@ export class Gateway {
     });
     this.rpc.set(Methods.GrantsList, (p) => this.tools.grantsFor(p?.deviceId ? String(p.deviceId) : undefined));
     this.rpc.set(Methods.GrantsRevoke, (p) => { const ok = this.tools.revoke(String(p?.deviceId ?? ""), String(p?.tool ?? "")); if (ok) this.audit.note("grants.revoke", { actor: "client", deviceId: String(p?.deviceId ?? ""), tool: String(p?.tool ?? "") }); return { ok }; });
-    this.rpc.set(Methods.ModelsFetch, (p) => fetchProviderModels(String(p?.baseUrl ?? ""), typeof p?.apiKey === "string" && p.apiKey !== "***set***" ? p.apiKey : undefined));
+    this.rpc.set(Methods.ModelsFetch, async (p) => { const baseUrl = String(p?.baseUrl ?? ""); const apiKey = typeof p?.apiKey === "string" && p.apiKey !== "***set***" ? p.apiKey : undefined; const models = await fetchProviderModels(baseUrl, apiKey); const efforts = await fetchReasoningEfforts(baseUrl, apiKey); return { models, efforts }; });
     this.rpc.set(Methods.ModelsTest, async (p) => {
       const ref = this.settings.resolveRef(String(p?.providerId ?? ""), String(p?.modelId ?? ""));
       if (!ref) throw new Error("unknown provider/model");
@@ -889,7 +889,7 @@ export class Gateway {
         if (!vctx) { res.writeHead(401); res.end(); return; }
         const text = url.searchParams.get("text") ?? "";
         if (!text.trim()) { res.writeHead(400); res.end("text required"); return; }
-        voiceTts(this.voice.get().tts.url, text)
+        voiceTts(this.voice.get().tts, text)
           .then((wav) => { res.writeHead(200, { "content-type": "audio/wav", "cache-control": "no-store" }); res.end(Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength)); })
           .catch((e) => { if (!res.headersSent) res.writeHead(500); res.end(String(e)); });
         return;
