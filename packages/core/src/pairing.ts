@@ -206,4 +206,10 @@ export const SCOPE_FOR_METHOD: Record<string, string> = {
 "pairing.qr": "admin",
   "devices.profile": "admin",
   "devices.forget": "admin",
+  "initiative.create": "admin",
+  "initiative.list": "read",
+  "initiative.remove": "admin",
+  "initiative.setEnabled": "admin",
+  "initiative.emit": "write",
+  "initiative.fires": "read",
 };

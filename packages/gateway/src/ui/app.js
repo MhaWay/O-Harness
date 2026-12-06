@@ -128,7 +128,7 @@
   var rpc = window.OH.rpc;
   var views = {
     overview: loadOverview, sessions: loadSessions, minions: loadMinions,
-    scheduler: loadScheduler, memory: loadMemory, tools: loadTools,
+    scheduler: loadScheduler, initiative: loadInitiative, memory: loadMemory, tools: loadTools,
     devices: loadDevices, settings: loadSettings, logs: loadLogs, chat: null, realtime: loadRealtime
   };
   async function loadLogs() {
@@ -884,6 +884,39 @@ function showView(name) {
       };
     } catch (e) { host.innerHTML = '<div class="empty">' + esc(String(e)) + "</div>" }
   }
+  async function loadInitiative() {
+    var host = $('#v-initiative');
+    try {
+      var res = await rpc('initiative.list', {}) || {};
+      var watches = res.watches || [];
+      var kinds = ['notification', 'session_message', 'schedule', 'device', 'alert', 'manual'];
+      host.innerHTML =
+        '<h2 class="sec">Initiative</h2>' +
+        '<p class="dim" style="margin:0 0 12px">Dots watch the world and wake themselves up when something relevant happens. Each watch is a listener: it observes signal kinds, keeps a remit (what matters), and the dot decides whether to act. Every fire and skip is audited.</p>' +
+        '<div class="row"><input id="iLabel" placeholder="watch label (optional)" style="flex:1"><select id="iSession" class="noflex"></select></div>' +
+        '<div class="row"><input id="iRemit" placeholder="remit: what this dot cares about (comma separated, empty = everything)" style="flex:2"><button class="primary" id="iCreate">Create watch</button></div>' +
+        '<div class="row" id="iKinds"></div>' +
+        '<table><tr><th>label</th><th>dot session</th><th>observes</th><th>fires</th><th></th></tr>' +
+        watches.map(function (w) {
+          return '<tr><td>' + esc(w.label) + (w.enabled ? '' : ' <span class="tag wait">disabled</span>') + '</td><td class="dim">' + esc(w.dotSessionId) + '</td><td>' + (w.observes || []).map(esc).join(', ') + '</td><td class="dim">' + (w.fires || 0) + '</td>' +
+            '<td><button class="ghost" data-isen="' + esc(w.id) + '" data-dis="' + String(!w.enabled) + '">' + (w.enabled ? 'disable' : 'enable') + '</button> <button class="ghost danger" data-isd="' + esc(w.id) + '">remove</button></td></tr>';
+        }).join('') + '</table>';
+      // session dropdown = dot-kind sessions
+      var sess = await rpc('sessions.list', {}) || [];
+      var dots = sess.filter(function (s) { return s.kind === 'dot' && !s.archived; });
+      var sel = $('#iSession');
+      sel.innerHTML = dots.length ? dots.map(function (s) { return '<option value="' + esc(s.id) + '">' + esc(s.title) + ' (' + esc(s.id.slice(0, 6)) + ')</option>'; }).join('') : '<option value="">no dot sessions yet</option>';
+      // kind checkboxes
+      $('#iKinds').innerHTML = kinds.map(function (k) { return '<label class="tag" style="margin-right:6px;cursor:pointer"><input type="checkbox" class="ikind" value="' + k + '" checked style="margin-right:4px">' + k + '</label>'; }).join('');
+      $('#iCreate').onclick = async function () {
+        var sid = $('#iSession').value;
+        if (!sid) { toast('create a dot session first', 'err'); return; }
+        var obs = Array.prototype.slice.call(document.querySelectorAll('.ikind:checked')).map(function (c) { return c.value; });
+        if (!obs.length) { toast('pick at least one signal kind', 'err'); return; }
+        try { await rpc('initiative.create', { dotSessionId: sid, label: $('#iLabel').value || undefined, observes: obs, remit: $('#iRemit').value || undefined }); toast('watch created'); loadInitiative(); } catch (e) { toast(String(e), 'err'); }
+      };
+    } catch (e) { host.innerHTML = '<div class="empty">' + esc(String(e)) + '</div>'; }
+  }
   async function loadMemory() {
     var host = $("#v-memory");
     host.innerHTML =
@@ -1270,6 +1303,7 @@ function showView(name) {
     ["Go to Sessions", function () { showView("sessions") }],
     ["Go to Minions", function () { showView("minions") }],
     ["Go to Scheduler", function () { showView("scheduler") }],
+    ["Go to Initiative", function () { showView("initiative") }],
     ["Go to Memory", function () { showView("memory") }],
     ["Go to Tools", function () { showView("tools") }],
     ["Go to Devices", function () { showView("devices") }],
@@ -1371,6 +1405,8 @@ function showView(name) {
       else if (d.openchat) { openChat(d.openchat); showView("chat") }
       else if (d.mshow) showMinion(d.mshow);
       else if (d.mkill) rpc("agents.kill", { id: d.mkill }).then(function () { toast("killed " + String(d.mkill).slice(0, 6)); loadMinions() }, function (e2) { toast(String(e2), "err") });
+      else if (d.isen) rpc("initiative.setEnabled", { id: d.isen, enabled: d.dis === "true" }).then(function(){ toast("watch updated"); loadInitiative(); });
+      else if (d.isd) { if (confirm("remove this watch?")) rpc("initiative.remove", { id: d.isd }).then(function(){ toast("watch removed"); loadInitiative(); }); }
       else if (d.jrun) rpc("schedule.runNow", { id: d.jrun }).then(function (r) { toast(r.ok ? "running" + (r.id ? " " + String(r.id).slice(0, 6) : "") : String(r.error), r.ok ? "" : "err"); loadScheduler() });
       else if (d.jdis) rpc("schedule.setDisabled", { id: d.jdis, disabled: d.dis === "true" }).then(loadScheduler);
       else if (d.jdel) rpc("schedule.remove", { id: d.jdel }).then(loadScheduler);
@@ -1441,6 +1477,8 @@ function showView(name) {
           if (ch) ch.classList.add("ping");
         }
       } else if (topic === "sessions.changed") { loadSessionsCount(); if (S.view === "sessions") loadSessions(); }
+      else if (topic === "initiative.fire") { toast("dot acted on: " + String(data.label || data.id || "watch"), "ok"); if (S.view === "initiative") loadInitiative(); }
+      else if (topic === "initiative.changed") { if (S.view === "initiative") loadInitiative(); }
       else if (topic === "settings.changed") { rpc("settings.get", {}).then(function (st) { S.settings = st; renderModelPill(); if (S.view === "settings") loadSettings() }).catch(function () { }) }
       else if (topic === "chat.tool") {
         if (S.streaming && data && data.sessionId === S.session) {

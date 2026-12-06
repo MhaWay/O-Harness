@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { decode, encode, Methods, Msg, PROTOCOL_VERSION } from "@o-harness/protocol";
 import { Bus, PluginHost, Registry, RpcRouter, SessionsStore, MemoryStore, PairingStore, GrantsStore, SCOPE_FOR_METHOD, publicDevice, atomicWrite, sessionToMarkdown, type DeviceRuntime, type GatewayApi, type Handler, type OHarnessPlugin } from "@o-harness/core";
 import { SchedulerRuntime } from './scheduler.ts';
+import { InitiativeRuntime } from './initiative.ts';
 import { ToolBroker, type OfferedTool } from "./toolbroker.ts";
 import { ensureOverlay } from "./overlay.ts";
 import { SettingsStore, fetchProviderModels, chatOnce, EFFORTS, type Settings, type Effort } from "./models.ts";
@@ -126,6 +127,7 @@ export class Gateway {
   grants: GrantsStore;
   tools: ToolBroker;
   scheduler: SchedulerRuntime;
+  initiative: InitiativeRuntime;
 
   #server: Server | null = null;
   #clientSockets = new Set<WebSocket>();
@@ -208,6 +210,16 @@ export class Gateway {
       spawn: (task, opts) => this.agents.spawn(task, { title: opts.title }),
       broadcast: (t, d) => this.#broadcastEvent(t, d),
     });
+    this.initiative = new InitiativeRuntime({
+      storeDir: join(dataDirOf(dataDir), 'initiative'),
+      chat: (sessionId, message, opts) => this.chat.chat(sessionId, message, opts ?? {}),
+      notify: (title, body, deviceId) => this.#notifyUser(title, body, deviceId),
+      send: (sessionId, message, mode) => { if (mode === 'queue' && this.chat.isBusy(sessionId)) { this.chat.queue(sessionId, message); return Promise.resolve({ ok: true, queued: true }); } return this.chat.chat(sessionId, message, {}); },
+      isBusy: (sessionId) => this.chat.isBusy(sessionId),
+      broadcast: (t, d) => this.#broadcastEvent(t, d),
+      audit: (event, meta) => this.audit.note(event, meta as Record<string, unknown>),
+      log: (m) => this.log.error('initiative', m),
+    });
     this.config = {
       host: config.host ?? "0.0.0.0",
       port: config.port ?? base.port,
@@ -244,9 +256,10 @@ export class Gateway {
         if (prof?.alias) full.name = prof.alias;
         this.profiles.touch(full.id, typeof (full.meta as Record<string, unknown> | undefined)?.hostname === "string" ? String((full.meta as Record<string, unknown>).hostname) : undefined);
         this.#broadcastEvent("device.up", { deviceId: full.id, device: publicDevice(full) });
+        this.#emitInitiative("device", "Device " + full.id + " connected", full.id, { event: "up" });
         return full;
       },
-      unregisterDevice: (id) => { this.registry.remove(id); this.#broadcastEvent("device.down", { deviceId: id }); },
+      unregisterDevice: (id) => { this.registry.remove(id); this.#broadcastEvent("device.down", { deviceId: id }); this.#emitInitiative("device", "Device " + id + " disconnected", id, { event: "down" }); },
       emitEvent: (topic, data) => this.#broadcastEvent(topic, data),
       callDevice: (deviceId, method, params, timeoutMs) => this.#callDevice(deviceId, method, params, timeoutMs),
     };
@@ -254,6 +267,7 @@ export class Gateway {
 
   async start() {
     this.agents.load();
+    this.initiative.load();
     this.scheduler.start();
     this.#seedMonitorServices();
     this.#monitorTimer = setInterval(() => { void this.monitor.check((t, d) => this.#monitorBroadcast(t, d), this.log).catch(() => { /* probe errors are logged inside */ }) }, 30_000);
@@ -445,6 +459,7 @@ export class Gateway {
         return { ok: true, queued: true, sessionId };
       }
       if (mode === "take_over") this.#chatAborts.get(sessionId)?.abort();
+      this.#emitInitiative("session_message", "User message in session " + sessionId + ": " + message, ctx?.deviceId ? String(ctx.deviceId) : undefined, { sessionId });
       const ac = new AbortController();
       this.#chatAborts.set(sessionId, ac);
       try {
@@ -522,6 +537,14 @@ export class Gateway {
     this.rpc.set(Methods.ScheduleRemove, (p) => { const ok = this.scheduler.remove(String(p?.id ?? "")); if (ok) this.audit.note("schedule.remove", { actor: "client", id: String(p?.id ?? "") }); return { ok }; });
     this.rpc.set(Methods.ScheduleRunNow, (p) => { const j = this.scheduler.runNow(String(p?.id ?? "")); return j ? { ok: true, id: j.id } : { ok: false, error: "unknown job" }; });
     this.rpc.set(Methods.ScheduleSetDisabled, (p) => ({ ok: this.scheduler.setDisabled(String(p?.id ?? ""), Boolean(p?.disabled)) }));
+
+    // initiative: event-driven dot wakeups (watch -> signal -> judge -> wake)
+    this.rpc.set(Methods.InitiativeCreate, (p) => this.initiative.create({ dotSessionId: p?.dotSessionId ? String(p.dotSessionId) : undefined, label: p?.label ? String(p.label) : undefined, observes: Array.isArray(p?.observes) ? p.observes.map(String) : undefined, remit: p?.remit ? String(p.remit) : undefined, actions: Array.isArray(p?.actions) ? p.actions.map(String) : undefined, enabled: p?.enabled === false ? false : true }));
+    this.rpc.set(Methods.InitiativeList, () => ({ watches: this.initiative.list() }));
+    this.rpc.set(Methods.InitiativeRemove, (p) => ({ ok: this.initiative.remove(String(p?.id ?? "")) }));
+    this.rpc.set(Methods.InitiativeSetEnabled, (p) => ({ ok: this.initiative.setEnabled(String(p?.id ?? ""), Boolean(p?.enabled)) }));
+    this.rpc.set(Methods.InitiativeEmit, (p) => { this.initiative.emit({ kind: (p?.kind ?? "manual") as never, ts: Date.now(), text: String(p?.text ?? ""), source: p?.source ? String(p.source) : undefined, meta: p?.meta }); return { ok: true }; });
+    this.rpc.set(Methods.InitiativeFires, (p) => ({ fires: this.audit.tail({ limit: p?.limit ? Number(p.limit) : 50, q: "initiative" }) }));
 
     // models & settings (GUI uses these; apiKey never returned by settings.get)
     this.rpc.set(Methods.SettingsGet, () => {
@@ -1416,6 +1439,10 @@ export class Gateway {
   }
 
   /** Send a direct notification to the user: native push to the user phone/companion device + GUI toast broadcast. */
+  #emitInitiative(kind: string, text: string, source?: string, meta?: Record<string, unknown>) {
+    try { this.initiative.emit({ kind: kind as never, ts: Date.now(), text, source, meta }); } catch { /* initiative is best-effort */ }
+  }
+
   async #notifyUser(title: string, body: string, deviceId?: string): Promise<boolean> {
     this.#broadcastEvent("chat.notify", { title, body, sessionId: "main" });
     let ok = false;
@@ -1450,6 +1477,7 @@ export class Gateway {
         data: { state: topic === "alert.fired" ? "firing" : "resolved", name: String(a?.name ?? ""), detail: String(a?.detail ?? ""), alertId: String(a?.id ?? "") },
       });
       this.#broadcastEvent("sessions.changed", { sessionId: "alerts", entry });
+      this.#emitInitiative("alert", String(a?.name ?? "alert") + ": " + String(a?.detail ?? ""), String(a?.name ?? "alert"), { state: topic === "alert.fired" ? "firing" : "resolved", alertId: String(a?.id ?? "") });
     } catch { /* never let notification routing break a probe cycle */ }
   }
 }

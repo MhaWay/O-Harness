@@ -92,6 +92,12 @@ export const Methods = {
   BackupList: "backup.list",
   BackupRestore: "backup.restore",
   DoctorRun: "doctor.run",
+  InitiativeCreate: "initiative.create",
+  InitiativeList: "initiative.list",
+  InitiativeRemove: "initiative.remove",
+  InitiativeSetEnabled: "initiative.setEnabled",
+  InitiativeEmit: "initiative.emit",
+  InitiativeFires: "initiative.fires",
 } as const;
 
 export type WireMsg = { type: string; id?: string; method?: string; params?: unknown; result?: unknown; error?: unknown; [k: string]: unknown };
