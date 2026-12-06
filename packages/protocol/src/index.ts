@@ -98,6 +98,12 @@ export const Methods = {
   InitiativeSetEnabled: "initiative.setEnabled",
   InitiativeEmit: "initiative.emit",
   InitiativeFires: "initiative.fires",
+  ProjectsList: "projects.list",
+  ProjectsCreate: "projects.create",
+  ProjectsUpdate: "projects.update",
+  ProjectsRemove: "projects.remove",
+  ProjectsLinkSession: "projects.linkSession",
+  SelfInfo: "self.info",
 } as const;
 
 export type WireMsg = { type: string; id?: string; method?: string; params?: unknown; result?: unknown; error?: unknown; [k: string]: unknown };

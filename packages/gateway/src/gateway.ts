@@ -11,6 +11,8 @@ import { decode, encode, Methods, Msg, PROTOCOL_VERSION } from "@o-harness/proto
 import { Bus, PluginHost, Registry, RpcRouter, SessionsStore, MemoryStore, PairingStore, GrantsStore, SCOPE_FOR_METHOD, publicDevice, atomicWrite, sessionToMarkdown, type DeviceRuntime, type GatewayApi, type Handler, type OHarnessPlugin } from "@o-harness/core";
 import { SchedulerRuntime } from './scheduler.ts';
 import { InitiativeRuntime } from './initiative.ts';
+import { ProjectRuntime } from './projects.ts';
+import { SelfRuntime } from './self.ts';
 import { ToolBroker, type OfferedTool } from "./toolbroker.ts";
 import { ensureOverlay } from "./overlay.ts";
 import { SettingsStore, fetchProviderModels, chatOnce, EFFORTS, type Settings, type Effort } from "./models.ts";
@@ -128,6 +130,8 @@ export class Gateway {
   tools: ToolBroker;
   scheduler: SchedulerRuntime;
   initiative: InitiativeRuntime;
+  projects: ProjectRuntime;
+  self: SelfRuntime;
 
   #server: Server | null = null;
   #clientSockets = new Set<WebSocket>();
@@ -203,6 +207,9 @@ export class Gateway {
       queue: (sessionId, message) => this.chat.queue(sessionId, message),
       interrupt: (sessionId) => { this.chat.interrupt(sessionId); this.#chatAborts.get(sessionId)?.abort(); },
       notify: (title, body, deviceId) => this.#notifyUser(title, body, deviceId),
+      projects: () => this.projects.list().map((p) => ({ id: p.id, name: p.name, notes: p.notes, sessions: p.sessions })),
+      projectOf: (sessionId) => { const p = this.projects.projectOfSession(sessionId); return p ? { id: p.id, name: p.name, notes: p.notes } : undefined; },
+      projectSetNotes: (id, notes) => { const p = this.projects.update(id, { notes }); return p ? { id: p.id, name: p.name, notes: p.notes } : null; },
     });
     this.scheduler = new SchedulerRuntime({
       storeDir: join(dataDirOf(dataDir), 'schedules'),
@@ -219,6 +226,18 @@ export class Gateway {
       broadcast: (t, d) => this.#broadcastEvent(t, d),
       audit: (event, meta) => this.audit.note(event, meta as Record<string, unknown>),
       log: (m) => this.log.error('initiative', m),
+    });
+    this.projects = new ProjectRuntime({
+      storeDir: join(dataDirOf(dataDir), 'projects'),
+      broadcast: (t, d) => this.#broadcastEvent(t, d),
+      log: (m) => this.log.error('projects', m),
+    });
+    this.self = new SelfRuntime({
+      devices: () => this.registry.all().map((d) => ({ id: d.id, name: this.profiles.get(d.id)?.alias ?? d.name, kind: String(d.kind), status: d.status })),
+      profiles: this.profiles,
+      memory: this.memory,
+      audit: this.audit,
+      toolNames: (deviceId) => { try { return (this.tools.list()[deviceId] ?? []).map((t) => t.name); } catch { return undefined; } },
     });
     this.config = {
       host: config.host ?? "0.0.0.0",
@@ -268,6 +287,7 @@ export class Gateway {
   async start() {
     this.agents.load();
     this.initiative.load();
+    this.projects.load();
     this.scheduler.start();
     this.#seedMonitorServices();
     this.#monitorTimer = setInterval(() => { void this.monitor.check((t, d) => this.#monitorBroadcast(t, d), this.log).catch(() => { /* probe errors are logged inside */ }) }, 30_000);
@@ -545,6 +565,12 @@ export class Gateway {
     this.rpc.set(Methods.InitiativeSetEnabled, (p) => ({ ok: this.initiative.setEnabled(String(p?.id ?? ""), Boolean(p?.enabled)) }));
     this.rpc.set(Methods.InitiativeEmit, (p) => { const sg = (p && p.signal && typeof p.signal === "object") ? p.signal : p; this.initiative.emit({ kind: String(sg?.kind ?? "manual") as never, ts: Date.now(), text: String(sg?.text ?? ""), source: sg?.source ? String(sg.source) : undefined, meta: sg?.meta }); return { ok: true }; });
     this.rpc.set(Methods.InitiativeFires, (p) => ({ fires: this.audit.tail({ limit: p?.limit ? Number(p.limit) : 50, q: "initiative" }) }));
+    this.rpc.set(Methods.ProjectsList, () => ({ projects: this.projects.list() }));
+    this.rpc.set(Methods.ProjectsCreate, (p) => { const proj = this.projects.create({ name: String(p?.name ?? ""), notes: p?.notes ? String(p.notes) : undefined }); this.audit.note("project.create", { id: proj.id, name: proj.name }); return proj; });
+    this.rpc.set(Methods.ProjectsUpdate, (p) => ({ project: this.projects.update(String(p?.id ?? ""), { name: p?.name !== undefined ? String(p.name) : undefined, notes: p?.notes !== undefined ? String(p.notes) : undefined }) }));
+    this.rpc.set(Methods.ProjectsRemove, (p) => { const ok = this.projects.remove(String(p?.id ?? "")); if (ok) this.audit.note("project.remove", { id: String(p?.id ?? "") }); return { ok }; });
+    this.rpc.set(Methods.ProjectsLinkSession, (p) => ({ project: this.projects.linkSession(String(p?.id ?? ""), String(p?.sessionId ?? ""), p?.linked !== false) }));
+    this.rpc.set(Methods.SelfInfo, () => this.self.report());
 
     // models & settings (GUI uses these; apiKey never returned by settings.get)
     this.rpc.set(Methods.SettingsGet, () => {

@@ -212,4 +212,10 @@ export const SCOPE_FOR_METHOD: Record<string, string> = {
   "initiative.setEnabled": "admin",
   "initiative.emit": "write",
   "initiative.fires": "read",
+  "projects.list": "read",
+  "projects.create": "admin",
+  "projects.update": "write",
+  "projects.remove": "admin",
+  "projects.linkSession": "write",
+  "self.info": "read",
 };

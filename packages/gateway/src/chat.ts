@@ -27,6 +27,11 @@ export interface ChatOptions {
   interrupt?: (sessionId: string) => void;
   /** Send a direct notification to the user (native phone + GUI toast). */
   notify?: (title: string, body: string, deviceId?: string) => Promise<boolean>;
+  /** Projects (work units): list + reverse lookup for the environment block. */
+  projects?: () => Array<{ id: string; name: string; notes: string; sessions: string[] }>;
+  projectOf?: (sessionId: string) => { id: string; name: string; notes: string } | undefined;
+  /** Update a project's notes (used by the project_note tool). */
+  projectSetNotes?: (id: string, notes: string) => { id: string; name: string; notes: string } | null;
 }
 
 /** Persona prompts selected by session kind (core = Ordis, dot = dots-style worker). */
@@ -112,6 +117,16 @@ const LOCAL_TOOLS = [
     name: "dot_kill",
     description: "Archive (retire) a dot session. Args: {sessionId}.",
     parameters: { type: "object", properties: { sessionId: { type: "string" } }, required: ["sessionId"] },
+  },
+  {
+    name: "project_list",
+    description: "List projects (work units grouping sessions, notes and dot watches). Use to answer what projects exist, which sessions belong to one, and to resume context. Args: {}.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "project_note",
+    description: "Append a durable note to a project's notes (use when you learn something the project should remember: decisions, gotchas, state). Args: {id, text}.",
+    parameters: { type: "object", properties: { id: { type: "string" }, text: { type: "string" } }, required: ["id", "text"] },
   }];
 
 export interface ChatToolStep { tool: string; args: unknown; result: string }
@@ -198,6 +213,13 @@ export class ChatRuntime {
     if (src) {
       const sm = (src.meta ?? {}) as Record<string, unknown>;
       envLines.push("The user is writing THIS message from device id=" + src.id + " (name: " + src.name + ", kind: " + src.kind + (sm.platform ? ", platform " + String(sm.platform) : "") + (sm.hostname ? ", host " + String(sm.hostname) : "") + "). For personal questions (calendar, notes, what they are doing on that device) prefer that device's tools, and use <deviceId>:notify to get their attention there.");
+    }
+    const projects = this.#opts.projects?.() ?? [];
+    const myProject = this.#opts.projectOf?.(sessionId);
+    if (myProject) {
+      envLines.push("Project: " + myProject.name + (myProject.notes ? " — " + myProject.notes : "") + ". This session belongs to that project; keep answers scoped to it and record durable discoveries with project_note.");
+    } else if (projects.length) {
+      envLines.push("Projects (work units): " + projects.map((p) => p.name).join(", ") + ". Use project_list for details.");
     }
     const environment = envLines.length ? "ENVIRONMENT (where you and the user are):" + "\n" + envLines.join("\n") + "\n\n" : "";
     const messages: any[] = [
@@ -318,6 +340,18 @@ export class ChatRuntime {
               try { content = await this.#runProcess(args); } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "memory_update") {
               try { content = this.#opts.memory.add({ text: String(args.text), subject: args.subject ?? "user" }, { supersedeIds: args.id ? [String(args.id)] : [] }); } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "project_list") {
+              try { content = { projects: (this.#opts.projects?.() ?? []).map((p) => ({ id: p.id, name: p.name, notes: p.notes, sessions: p.sessions })) }; } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "project_note") {
+              try {
+                const id = String(args.id);
+                const cur = (this.#opts.projects?.() ?? []).find((p) => p.id === id);
+                if (!cur) { content = { error: "unknown project id " + id }; }
+                else {
+                  const notes = cur.notes ? cur.notes + " | " + String(args.text) : String(args.text);
+                  content = this.#opts.projectSetNotes?.(id, notes.slice(0, 2000)) ?? { error: "project_note unavailable" };
+                }
+              } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "dot_list") {
               try { const ds = this.#opts.sessions.list({}).filter(function (x) { return x.kind === 'dot'; }); content = ds.map(function (x) { return { id: x.id, title: x.title, lastActiveAt: x.lastActiveAt, archived: x.archived }; }); } catch (err) { content = 'tool error: ' + String(err); }
             } else if (name === "dot_send") {

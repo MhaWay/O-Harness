@@ -129,7 +129,8 @@
   var views = {
     overview: loadOverview, sessions: loadSessions, minions: loadMinions,
     scheduler: loadScheduler, initiative: loadInitiative, memory: loadMemory, tools: loadTools,
-    devices: loadDevices, settings: loadSettings, logs: loadLogs, chat: null, realtime: loadRealtime
+    devices: loadDevices, settings: loadSettings, logs: loadLogs, chat: null, realtime: loadRealtime,
+    projects: loadProjects, self: loadSelf
   };
   async function loadLogs() {
   var host = $("#v-logs");
@@ -917,6 +918,66 @@ function showView(name) {
       };
     } catch (e) { host.innerHTML = '<div class="empty">' + esc(String(e)) + '</div>'; }
   }
+  async function openLinkForm(pid) {
+    var host2 = $('#pLinkHost');
+    var sess = S.sessions || [];
+    host2.innerHTML = '<div class="row" style="margin-top:8px"><select id="plSess"></select><input id="plNew" placeholder="or new session title" style="flex:1"><button class="primary" id="plGo">link</button></div>';
+    var sel = $('#plSess');
+    sel.innerHTML = sess.map(function (s) { return '<option value="' + esc(s.id) + '">' + esc(s.title) + '</option>'; }).join('');
+    $('#plGo').onclick = async function () {
+      var sid = $('#plNew').value.trim();
+      if (!sid) sid = $('#plSess').value;
+      if (!sid) { toast('pick or type a session', 'err'); return; }
+      try { await rpc('projects.linkSession', { id: pid, sessionId: sid }); toast('session linked'); loadProjects(); } catch (e) { toast(String(e), 'err'); }
+    };
+  }
+  async function loadProjects() {
+    var host = $('#v-projects');
+    try {
+      var res = await rpc('projects.list', {}) || {};
+      var projects = res.projects || [];
+      var rows = projects.length ? projects.map(function (p) {
+        return '<tr><td>' + esc(p.name) + '</td><td class="dim" style="max-width:280px">' + esc(p.notes || '') + '</td><td class="dim">' + (p.sessions || []).length + ' sessions</td>' +
+          '<td><button class="ghost" data-plink="' + esc(p.id) + '">link session</button> <button class="ghost danger" data-pdel="' + esc(p.id) + '">remove</button></td></tr>';
+      }).join('') : '<tr><td colspan="4" class="dim">no projects yet</td></tr>';
+      host.innerHTML =
+        '<h2 class="sec">Projects</h2>' +
+        '<p class="dim" style="margin:0 0 12px">Work units: a project groups sessions and notes so Ordis can resume a thread of work across conversations.</p>' +
+        '<div class="row"><input id="pName" placeholder="project name" style="flex:1"><input id="pNotes" placeholder="notes (optional)" style="flex:2"><button class="primary" id="pCreate">Create</button></div>' +
+        '<table><tr><th>name</th><th>notes</th><th>sessions</th><th></th></tr>' + rows + '</table>' +
+        '<div id="pLinkHost"></div>';
+      $('#pCreate').onclick = async function () {
+        var name = $('#pName').value.trim();
+        if (!name) { toast('name required', 'err'); return; }
+        try { await rpc('projects.create', { name: name, notes: $('#pNotes').value || undefined }); toast('project created'); loadProjects(); } catch (e) { toast(String(e), 'err'); }
+      };
+    } catch (e) { host.innerHTML = '<div class="empty">' + esc(String(e)) + '</div>'; }
+  }
+  async function loadSelf() {
+    var host = $('#v-self');
+    try {
+      var r = await rpc('self.info', {}) || {};
+      host.innerHTML =
+        '<h2 class="sec">What I see of you</h2>' +
+        '<p class="dim" style="margin:0 0 12px">Full transparency: every device this harness knows, what it is trusted for, the durable memories about you, and the recent audit trail. Nothing outside this list is visible to the assistant.</p>' +
+        '<h3 class="sec" style="font-size:14px">Devices</h3>' +
+        '<table><tr><th>device</th><th>kind</th><th>trusted</th><th>allowed tools</th><th>note</th></tr>' +
+        ((r.devices || []).length ? r.devices : []).map(function (d) {
+          return '<tr><td>' + esc(d.alias || d.id) + '</td><td class="dim">' + esc(d.kind || '') + '</td><td>' + (d.trusted ? 'yes' : 'no') + '</td><td class="dim">' + esc((d.allow || d.tools || []).join(', ') || '—') + '</td><td class="dim">' + esc(d.note || '') + '</td></tr>';
+        }).join('') + '</table>' +
+        '<h3 class="sec" style="font-size:14px">Memories about you</h3>' +
+        '<table><tr><th>subject</th><th>text</th></tr>' +
+        ((r.memories || []).length ? r.memories : []).map(function (m) {
+          return '<tr><td class="dim">' + esc(m.subject || '') + '</td><td>' + esc(m.text) + '</td></tr>';
+        }).join('') + '</table>' +
+        '<h3 class="sec" style="font-size:14px">Recent audit</h3>' +
+        '<table><tr><th>when</th><th>event</th><th>actor</th></tr>' +
+        ((r.audit || []).length ? r.audit : []).map(function (a) {
+          return '<tr><td class="dim">' + esc(new Date(a.at).toISOString().slice(0, 19).replace('T', ' ')) + '</td><td>' + esc(a.event) + '</td><td class="dim">' + esc(a.actor || '') + '</td></tr>';
+        }).join('') + '</table>';
+    } catch (e) { host.innerHTML = '<div class="empty">' + esc(String(e)) + '</div>'; }
+  }
+
   async function loadMemory() {
     var host = $("#v-memory");
     host.innerHTML =
@@ -1306,6 +1367,8 @@ function showView(name) {
     ["Go to Initiative", function () { showView("initiative") }],
     ["Go to Memory", function () { showView("memory") }],
     ["Go to Tools", function () { showView("tools") }],
+    ["Go to Projects", function () { showView("projects") }],
+    ["Go to What I see", function () { showView("self") }],
     ["Go to Devices", function () { showView("devices") }],
     ["Go to Settings", function () { showView("settings") }],
     ["Go to Logs", function () { showView("logs") }],
@@ -1397,7 +1460,7 @@ function showView(name) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); palette() }
     });
     document.addEventListener("click", function (e) {
-      var el = e.target.closest ? e.target.closest("[data-openview],[data-open],[data-openchat],[data-mshow],[data-mkill],[data-jrun],[data-jdis],[data-jdel],[data-tyes],[data-trem],[data-tno],[data-grev],[data-prev],[data-ack],[data-dmanage]") : null;
+      var el = e.target.closest ? e.target.closest("[data-openview],[data-open],[data-openchat],[data-mshow],[data-mkill],[data-jrun],[data-jdis],[data-jdel],[data-tyes],[data-trem],[data-tno],[data-grev],[data-prev],[data-ack],[data-dmanage],[data-pdel],[data-plink]") : null;
       if (!el) return;
       var d = el.dataset;
       if (d.openview) showView(d.openview);
@@ -1407,6 +1470,8 @@ function showView(name) {
       else if (d.mkill) rpc("agents.kill", { id: d.mkill }).then(function () { toast("killed " + String(d.mkill).slice(0, 6)); loadMinions() }, function (e2) { toast(String(e2), "err") });
       else if (d.isen) rpc("initiative.setEnabled", { id: d.isen, enabled: d.dis === "true" }).then(function(){ toast("watch updated"); loadInitiative(); });
       else if (d.isd) { if (confirm("remove this watch?")) rpc("initiative.remove", { id: d.isd }).then(function(){ toast("watch removed"); loadInitiative(); }); }
+      else if (d.pdel) { if (confirm("remove this project?")) rpc("projects.remove", { id: d.pdel }).then(function(){ toast("project removed"); loadProjects(); }); }
+      else if (d.plink) { openLinkForm(d.plink); }
       else if (d.jrun) rpc("schedule.runNow", { id: d.jrun }).then(function (r) { toast(r.ok ? "running" + (r.id ? " " + String(r.id).slice(0, 6) : "") : String(r.error), r.ok ? "" : "err"); loadScheduler() });
       else if (d.jdis) rpc("schedule.setDisabled", { id: d.jdis, disabled: d.dis === "true" }).then(loadScheduler);
       else if (d.jdel) rpc("schedule.remove", { id: d.jdel }).then(loadScheduler);
