@@ -658,6 +658,7 @@ function showView(name) {
   async function loadSessionsCount() {
     try { S.sessions = await rpc("sessions.list", { includeArchived: !!S.showArchived }) || [] } catch (e) { return }
     renderMiniSessions();
+    renderChatHead();
     renderStatusFoot();
   }
   function renderModelPill() {
