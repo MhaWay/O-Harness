@@ -697,7 +697,8 @@ export class Gateway {
     // --- voice (LFM3 batch TTS/ASR + realtime relay) ---
     this.rpc.set(Methods.VoiceGet, () => this.voice.get());
     this.rpc.set(Methods.VoiceSave, (p) => {
-      const saved = this.voice.save((p ?? {}) as Partial<VoiceConfig>);
+      const patch = (p && typeof p === "object" && p.voice) ? p.voice : p;
+      const saved = this.voice.save((patch ?? {}) as Partial<VoiceConfig>);
       this.#broadcastEvent("voice.settings", saved);
       return saved;
     });
