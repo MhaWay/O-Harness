@@ -1097,7 +1097,7 @@ function showView(name) {
   }
   function voiceSectionHtml() {
     return "<h3 style='margin:16px 0 8px'>Voice</h3>" +
-      "<div class='row'><span style='width:130px' class='dim'>dictation / asr</span><input id='vAsrUrl' style='width:280px' placeholder='http://127.0.0.1:8023'><label style='display:flex;gap:6px;align-items:center'><input id='vAsrOn' type='checkbox'> enabled</label></div>" +
+      "<div class='row'><span style='width:130px' class='dim'>dictation / asr</span><select id='vAsrProvider' style='width:100px'><option value='nemotron'>nemotron</option><option value='lfm3'>lfm3</option></select><input id='vAsrUrl' style='width:220px' placeholder='http://127.0.0.1:8091'><input id='vAsrModel' style='width:160px' placeholder='model id'><label style='display:flex;gap:6px;align-items:center'><input id='vAsrOn' type='checkbox'> enabled</label></div>" +
       "<div class='row'><span style='width:130px' class='dim'>tts</span><select id='vTtsProvider' style='width:90px'><option value='lfm3'>lfm3</option><option value='zonos3'>zonos3</option></select><input id='vTtsUrl' style='width:220px' placeholder='http://127.0.0.1:8090'><input id='vTtsModel' style='width:100px' placeholder='zonos3'><input id='vTtsVoice' style='width:160px' placeholder='voice id'><label style='display:flex;gap:6px;align-items:center'><input id='vTtsOn' type='checkbox'> enabled</label></div>" +
       "<div class='row'><span style='width:130px' class='dim'>language</span><input id='vLang' style='width:90px' placeholder='italian'></div>" +
       "<div class='row'><span style='width:130px' class='dim'>realtime</span><input id='vRtUrl' style='width:280px' placeholder='ws://127.0.0.1:8024/'><select id='vVoice'><option value='female'>female</option><option value='male'>male</option></select><label style='display:flex;gap:6px;align-items:center'><input id='vAuto' type='checkbox'> auto-speak replies</label></div>" +
@@ -1108,7 +1108,9 @@ function showView(name) {
       var v = await rpc("voice.get", {});
       if (!v) return;
       if ($("#vAsrUrl")) {
+        $("#vAsrProvider").value = (v.asr && v.asr.provider) || "nemotron";
         $("#vAsrUrl").value = (v.asr && v.asr.url) || "";
+        $("#vAsrModel").value = (v.asr && v.asr.model) || "";
         $("#vAsrOn").checked = !!(v.asr && v.asr.enabled);
         $("#vTtsProvider").value = (v.tts && v.tts.provider) || "lfm3";
         $("#vTtsUrl").value = (v.tts && v.tts.url) || "";
@@ -1250,7 +1252,7 @@ function showView(name) {
     var vs = $("#vSave");
     if (vs) vs.onclick = async function () {
       var cfg = {
-        asr: { enabled: $("#vAsrOn").checked, url: $("#vAsrUrl").value.trim(), language: $("#vLang").value.trim() || "italian" },
+        asr: { enabled: $("#vAsrOn").checked, url: $("#vAsrUrl").value.trim(), language: $("#vLang").value.trim() || "auto", provider: $("#vAsrProvider").value, model: $("#vAsrModel").value.trim() },
         tts: { enabled: $("#vTtsOn").checked, url: $("#vTtsUrl").value.trim(), language: $("#vLang").value.trim() || "italian", provider: $("#vTtsProvider").value, model: $("#vTtsModel").value.trim(), voice: $("#vTtsVoice").value.trim() },
         realtime: { enabled: !!$("#vRtUrl").value.trim(), url: $("#vRtUrl").value.trim(), voice: $("#vVoice").value },
         autoSpeak: $("#vAuto").checked

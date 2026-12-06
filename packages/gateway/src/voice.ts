@@ -1,13 +1,14 @@
-// Voice configuration for O-Harness: TTS (lfm3 or zonos3) + ASR (lfm3) + realtime (lfm3).
+// Voice configuration for O-Harness: TTS (zonos3 or lfm3) + ASR (nemotron or lfm3) + realtime (lfm3).
 // lfm3 batch API: POST /tts_to_audio {text} -> wav; POST /asr {audio_b64, language} -> {text}.
 // zonos3 TTS API: POST /v1/audio/speech {model, input, voice, response_format} -> wav.
+// nemotron ASR API: POST /v1/audio/transcriptions (multipart: file, model, language) -> {text}.
 // realtime: OpenAI-Realtime-protocol ws (lfm3 :8024).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { atomicWrite } from "@o-harness/core";
 import { join } from "node:path";
 
 export interface VoiceConfig {
-  asr: { enabled: boolean; url: string; language: string };
+  asr: { enabled: boolean; url: string; language: string; provider?: "lfm3" | "nemotron"; model?: string };
   tts: { enabled: boolean; url: string; language: string; provider?: "lfm3" | "zonos3"; model?: string; voice?: string };
   realtime: { enabled: boolean; url: string; voice: string };
   autoSpeak: boolean;
@@ -15,9 +16,9 @@ export interface VoiceConfig {
 
 export function defaultVoiceConfig(): VoiceConfig {
   return {
-    asr: { enabled: true, url: "http://127.0.0.1:8023", language: "italian" },
+    asr: { enabled: true, url: "http://127.0.0.1:8091", language: "auto", provider: "nemotron", model: "nemotron-asr-streaming" },
     tts: { enabled: true, url: "http://127.0.0.1:8090", language: "italian", provider: "zonos3", model: "zonos3", voice: "default_f76cf78a50cf8496" },
-    realtime: { enabled: true, url: "ws://127.0.0.1:8024/", voice: "female" },
+    realtime: { enabled: false, url: "ws://127.0.0.1:8024/", voice: "female" },
     autoSpeak: false,
   };
 }
@@ -87,8 +88,8 @@ export async function voiceTts(cfg: VoiceConfig["tts"], text: string): Promise<U
   return voiceTtsLfm3(cfg.url, text);
 }
 
-/** Transcribe wav bytes (or b64) via lfm3 batch API -> text. */
-export async function voiceAsr(url: string, audioB64: string, language: string): Promise<string> {
+/** Transcribe via lfm3 batch API -> text. */
+export async function voiceAsrLfm3(url: string, audioB64: string, language: string): Promise<string> {
   const base = url.replace(/\/+$/, "");
   const res = await fetch(base + "/asr", {
     method: "POST", headers: { "content-type": "application/json" },
@@ -99,22 +100,54 @@ export async function voiceAsr(url: string, audioB64: string, language: string):
   return String(j.text ?? "");
 }
 
+/** Transcribe via nemotron OpenAI-compatible API (multipart) -> text. */
+export async function voiceAsrNemotron(url: string, audioB64: string, language: string, model?: string): Promise<string> {
+  const base = url.replace(/\/+$/, "");
+  const bytes = Buffer.from(audioB64, "base64");
+  const form = new FormData();
+  form.append("file", new Blob([bytes], { type: "audio/wav" }), "audio.wav");
+  form.append("model", model || "nemotron-asr-streaming");
+  form.append("language", language || "auto");
+  const res = await fetch(base + "/v1/audio/transcriptions", {
+    method: "POST", body: form, signal: AbortSignal.timeout(120_000),
+  });
+  if (!res.ok) throw new Error("nemotron asr failed: HTTP " + res.status + " " + (await res.text().then((t) => t.slice(0, 120))));
+  const j = (await res.json()) as { text?: string };
+  return String(j.text ?? "");
+}
+
+/** Transcribe via configured ASR provider (lfm3 or nemotron) -> text. */
+export async function voiceAsr(cfg: VoiceConfig["asr"], audioB64: string, language?: string): Promise<string> {
+  const provider = cfg.provider || "lfm3";
+  const lang = language || cfg.language || "auto";
+  if (provider === "nemotron") {
+    return voiceAsrNemotron(cfg.url, audioB64, lang, cfg.model);
+  }
+  return voiceAsrLfm3(cfg.url, audioB64, lang);
+}
+
 /** Probe voice services: batch /health + realtime ws handshake. */
 export async function voiceProbe(cfg: VoiceConfig): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   try {
     const r = await fetch(cfg.tts.url.replace(/\/+$/, "") + "/health", { signal: AbortSignal.timeout(4000) });
-    out.batch = { ok: r.ok, ...(r.ok ? (await r.json() as object) : {}) };
-  } catch (e) { out.batch = { ok: false, error: String(e) }; }
+    out.tts = { ok: r.ok, provider: cfg.tts.provider || "lfm3", ...(r.ok ? (await r.json() as object) : {}) };
+  } catch (e) { out.tts = { ok: false, error: String(e) }; }
   try {
-    const { default: WS } = await import("ws") as { default: unknown };
-    const W = WS as new (u: string) => { on: (e: string, f: () => void) => void; close: () => void };
-    out.realtime = await new Promise((resolve) => {
-      const w = new W(cfg.realtime.url);
-      const t = setTimeout(() => { try { w.close(); } catch { /* noop */ } resolve({ ok: false, error: "timeout" }); }, 4000);
-      w.on("open", () => { clearTimeout(t); w.close(); resolve({ ok: true }); });
-      w.on("error", (e: unknown) => { clearTimeout(t); resolve({ ok: false, error: String(e) }); });
-    });
-  } catch (e) { out.realtime = { ok: false, error: String(e) }; }
+    const r = await fetch(cfg.asr.url.replace(/\/+$/, "") + "/health", { signal: AbortSignal.timeout(4000) });
+    out.asr = { ok: r.ok, provider: cfg.asr.provider || "lfm3", ...(r.ok ? (await r.json() as object) : {}) };
+  } catch (e) { out.asr = { ok: false, error: String(e) }; }
+  if (cfg.realtime.enabled) {
+    try {
+      const { default: WS } = await import("ws") as { default: unknown };
+      const W = WS as new (u: string) => { on: (e: string, f: () => void) => void; close: () => void };
+      out.realtime = await new Promise((resolve) => {
+        const w = new W(cfg.realtime.url);
+        const t = setTimeout(() => { try { w.close(); } catch { /* noop */ } resolve({ ok: false, error: "timeout" }); }, 4000);
+        w.on("open", () => { clearTimeout(t); w.close(); resolve({ ok: true }); });
+        w.on("error", (e: unknown) => { clearTimeout(t); resolve({ ok: false, error: String(e) }); });
+      });
+    } catch (e) { out.realtime = { ok: false, error: String(e) }; }
+  }
   return out;
 }

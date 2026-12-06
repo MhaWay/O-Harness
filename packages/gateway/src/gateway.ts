@@ -712,7 +712,7 @@ export class Gateway {
       const audio = String(p?.audio ?? "");
       if (!audio) throw new Error("voice.asr: audio (base64) required");
       const cfg = this.voice.get();
-      const text = await voiceAsr(cfg.asr.url, audio, String(p?.language ?? cfg.asr.language));
+      const text = await voiceAsr(cfg.asr, audio, String(p?.language ?? cfg.asr.language));
       return { text };
     });
     this.rpc.set(Methods.VoiceProbe, () => voiceProbe(this.voice.get()));
