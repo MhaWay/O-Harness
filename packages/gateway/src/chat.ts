@@ -1,7 +1,7 @@
 // Chat: conversational interface bound to a persistent session, with a bounded tool loop.
 // History = session entries of kind 'chat' (user/assistant); memory injected as context.
 // Tools: local exec/fs/memory + device-offered tools ("<deviceId>:<tool>", may prompt owner).
-import { statSync, mkdirSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync, rmSync, mkdirSync, statSync } from "node:fs";
 import { ObsidianRuntime } from "./obsidian.ts";
 import { voiceTts, voiceAsr, type VoiceConfig } from "./voice.ts";
 import { basename } from "node:path";
@@ -45,6 +45,8 @@ export interface ChatOptions {
   voiceAsr?: (audioB64: string, language?: string) => Promise<string>;
   voiceCfg?: () => VoiceConfig;
   /** Obsidian vault runtime (markdown notes memory). */
+  /** Skills vault (task procedures as markdown files). */
+  skills?: { list(): { name: string; description: string }[]; read(name: string): string | null; write(name: string, content: string): { ok: boolean; name: string }; remove(name: string): boolean };
   obsidian?: ObsidianRuntime;
 }
 
@@ -168,6 +170,21 @@ const LOCAL_TOOLS = [
     parameters: { type: "object", properties: { audio_b64: { type: "string" }, language: { type: "string" } }, required: ["audio_b64"] },
   },
   {
+    name: "skill_list",
+    description: "List reusable task procedures (skills) stored as markdown in the skills vault. Each entry has a name and a one-line description. Call skill_load before executing a procedure.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "skill_load",
+    description: "Load the full markdown procedure of a skill (from skill_list). Read it carefully, then follow it with your tools. Args: {name}.",
+    parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+  },
+  {
+    name: "web_fetch",
+    description: "Fetch a public http(s) URL and return {status, contentType, size, body} (body truncated to 20000 chars). Use for docs, repos, APIs, anything on the web. Private/loopback addresses are blocked. Args: {url}.",
+    parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+  },
+  {
     name: "obsidian_list",
     description: "List markdown notes in the Obsidian vault. Returns notes sorted by modification time. Use to discover what the user has written, find related notes, or check vault structure. Args: {prefix? (filter by folder), limit?}",
     parameters: { type: "object", properties: { prefix: { type: "string" }, limit: { type: "number" } }, required: [] },
@@ -216,6 +233,20 @@ export class ChatRuntime {
   constructor(opts: ChatOptions) { this.#opts = opts; }
 
   /** Send a user message into a session and get the assistant reply (runs a bounded tool loop; appends both roles to the session log). */
+  /** Fetch a public URL (web_fetch tool). Blocks private/loopback/link-local addresses. */
+  async #webFetch(url: string): Promise<unknown> {
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("web_fetch: only http(s) allowed");
+    const h = u.hostname.toLowerCase();
+    const blocked = h === "localhost" || h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("0.") || h === "[::1]" || h === "::1" || h.endsWith(".local") || h.endsWith(".internal");
+    if (blocked) throw new Error("web_fetch: private addresses are blocked");
+    const res = await fetch(u, { signal: AbortSignal.timeout(30000), redirect: "follow", headers: { "user-agent": "O-Harness/1.0 (web_fetch)" } });
+    const ct = res.headers.get("content-type") ?? "";
+    const buf = Buffer.from(await res.arrayBuffer());
+    const isText = ct.includes("text") || ct.includes("json") || ct.includes("xml") || ct.includes("javascript") || ct.includes("html");
+    return { status: res.status, contentType: ct, size: buf.length, body: isText ? buf.toString("utf8").slice(0, 20000) : "(binary, " + buf.length + " bytes)" };
+  }
+
   async chat(sessionId: string, message: string, opts: { effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"; model?: string; signal?: AbortSignal; sourceDevice?: string; persona?: "core" | "dot" } = {}): Promise<{ text: string; entries: number; toolSteps?: ChatToolStep[] }> {
     const s = this.#opts.sessions.get(sessionId);
     if (!s) throw new Error("unknown session: " + sessionId);
@@ -426,7 +457,13 @@ export class ChatRuntime {
               try { content = await this.#runProcess(args); } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "memory_update") {
               try { content = this.#opts.memory.add({ text: String(args.text), subject: args.subject ?? "user" }, { supersedeIds: args.id ? [String(args.id)] : [] }); } catch (err) { content = "tool error: " + String(err); }
-            } else if (name === "project_list") {
+            } else if (name === "skill_list") {
+              try { content = this.#opts.skills ? { skills: this.#opts.skills.list() } : { error: "skills not wired" }; } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "skill_load") {
+              try { const txt = this.#opts.skills?.read(String(args.name)); content = txt ? txt.slice(0, 20000) : { error: "no such skill" }; } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "web_fetch") {
+              try { content = await this.#webFetch(String(args.url)); } catch (err) { content = "tool error: " + String(err); }
+                        } else if (name === "project_list") {
               try { content = { projects: (this.#opts.projects?.() ?? []).map((p) => ({ id: p.id, name: p.name, notes: p.notes, sessions: p.sessions })) }; } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "project_note") {
               try {
@@ -530,6 +567,7 @@ export class ChatRuntime {
             steps.push({ tool: name, args, result: contentStr.slice(0, 500) });
             const sig = name + "|" + JSON.stringify(args ?? {});
             const n = (callCounts.get(sig) ?? 0) + 1; callCounts.set(sig, n);
+            if (n === 3) messages.push({ role: "system", content: "[loop-guard] You have now called this same tool with the same arguments 3 times. This is a repeat: change your approach, try a different tool, or finish with what you have." } as any);
             messages.push({ tool_call_id: tc.id, role: "tool", content: contentStr.slice(0, 8000) });
             if (n >= 4) { stopReason = "death-loop"; break; }
           }
