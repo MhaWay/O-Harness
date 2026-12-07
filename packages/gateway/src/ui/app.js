@@ -350,8 +350,7 @@ function showView(name) {
     if (cmd === "help") { slashInfo("<b>slash commands</b><br>" + SLASH.map(function (c) { return "/<b>" + c[0] + "</b> <span class='dim'>" + c[1] + "</span>" }).join("<br>")); return true }
     if (cmd === "new") { var s = await rpc("sessions.create", { title: "chat " + fmtT(Date.now()) }); await loadSessionsCount(); await openChat(s.id); showView("chat"); slashInfo("started session " + esc(String(s.id).slice(0, 8))); return true }
     if (cmd === "rename") { if (!arg) { slashInfo("usage: /rename &lt;title&gt;"); return true } await rpc("sessions.rename", { id: S.session, title: arg }); await loadSessionsCount(); slashInfo("renamed session to <b>" + esc(arg) + "</b>"); return true }
-    if (cmd === "thinking") { var lv = arg.toLowerCase(); var sel = $("#effortSel"); if (["none", "minimal", "low", "medium", "high", "xhigh", "max"].indexOf(lv) < 0 || !sel) { slashInfo("usage: /thinking none|minimal|low|medium|high|xhigh|max"); return true } sel.value = lv; toast("thinking: " + lv, "ok"); slashInfo("effort set to <b>" + lv + "</b>"); return true }
-    if (cmd === "models") { var st = await rpc("settings.get", {}); var lines = []; (st.providers || []).forEach(function (p) { (p.models || []).forEach(function (mod) { lines.push(mod.id === ((st.default || {}).modelId) ? "<b>" + esc(mod.id) + "</b> (" + esc(p.id) + ")" : esc(mod.id) + " <span class='dim'>" + esc(p.id) + "</span>") }) }); slashInfo(lines.length ? lines.join("<br>") : "no models configured"); return true }
+    if (cmd === "thinking") { var lv = arg.toLowerCase(); var sel = $("#effortSel"); var defProvId = (S.settings && S.settings.default) ? S.settings.default.providerId : null; var useList = defProvId ? (effortCache[defProvId] || S_EFFORTS) : S_EFFORTS; if (useList.indexOf(lv) < 0 || !sel) { slashInfo("usage: /thinking " + useList.join("|")); return true } sel.value = lv; toast("thinking: " + lv, "ok"); slashInfo("effort set to <b>" + lv + "</b>"); return true }    if (cmd === "models") { var st = await rpc("settings.get", {}); var lines = []; (st.providers || []).forEach(function (p) { (p.models || []).forEach(function (mod) { lines.push(mod.id === ((st.default || {}).modelId) ? "<b>" + esc(mod.id) + "</b> (" + esc(p.id) + ")" : esc(mod.id) + " <span class='dim'>" + esc(p.id) + "</span>") }) }); slashInfo(lines.length ? lines.join("<br>") : "no models configured"); return true }
     if (cmd === "memory") { if (!arg) { slashInfo("usage: /memory &lt;query&gt;"); return true } var hits = (await rpc("memory.search", { query: arg, limit: 8 })) || []; var out = hits.map(function (h) { var t = (h.memory && h.memory.text) || h.text || ""; return "· " + esc(String(t).slice(0, 160)) }).join("<br>"); slashInfo(hits.length ? out : "no memory matches <i>" + esc(arg) + "</i>"); return true }
     if (cmd === "export") { var a = document.createElement("a"); a.href = "/sessions/export?session=" + encodeURIComponent(S.session) + "&token=" + encodeURIComponent(window.OH.getToken()); a.download = S.session + ".md"; document.body.appendChild(a); a.click(); a.remove(); slashInfo("downloading " + esc(String(S.session)) + ".md"); return true }
     if (cmd === "pin") { var cur = ((S.sessions.filter(function (x) { return x.id === S.session })[0] || {})).pinned; await rpc("sessions.pin", { id: S.session, pinned: !cur }); await loadSessionsCount(); slashInfo(cur ? "unpinned" : "pinned session"); return true }
@@ -750,14 +749,31 @@ function showView(name) {
     renderChatHead();
     renderStatusFoot();
   }
+  var S_EFFORTS = ["none","minimal","low","medium","high","xhigh","max"];
+  var effortCache = {};
+  async function effortsFor(providerId) {
+    if (effortCache[providerId]) return effortCache[providerId];
+    try {
+      var r = await rpc("models.fetch", { providerId: providerId });
+      var ev = (r && r.efforts && r.efforts.length) ? r.efforts : S_EFFORTS;
+      effortCache[providerId] = ev;
+      return ev;
+    } catch (e) { return S_EFFORTS; }
+  }
+  function fillEffortSel(list, cur) {
+    var es = $("#effortSel"); if (!es) return;
+    es.innerHTML = list.map(function (e) { return "<option value=" + esc(e) + ">thinking: " + esc(e) + "</option>" }).join("");
+    if (list.indexOf(cur) >= 0) es.value = cur; else es.value = list[0];
+  }
   function renderModelPill() {
     var el = $("#modelPill"); if (!el) return;
     var st = S.settings || {}; var def = st.default || {};
     var prov = (st.providers || []).filter(function (p) { return p.id === def.providerId })[0];
     el.textContent = (def.modelId ? String(def.modelId) : "no model") + (def.effort && def.effort !== "none" ? " \u00b7 thinking: " + def.effort : "");
     el.title = (prov ? (prov.name || prov.id) + " / " : "") + "click Settings to change";
-    var es = $("#effortSel"); if (es && st.default) es.value = ["none", "minimal", "low", "medium", "high", "xhigh", "max"].indexOf(def.effort) >= 0 ? def.effort : "none";
-  }
+    var es = $("#effortSel");
+    if (es && def.providerId) { effortsFor(def.providerId).then(function (ev) { fillEffortSel(ev, def.effort || "none"); }).catch(function () {}); }
+    else if (es && st.default) { es.value = S_EFFORTS.indexOf(def.effort) >= 0 ? def.effort : "none"; }  }
   function renderStatusFoot() {
     var el = $("#statusFoot"); if (!el) return;
     var n = (S.sessions || []).length;
@@ -1391,8 +1407,7 @@ function showView(name) {
       fillModel($("#defModel"), names, def.modelId || (names.length ? names[0] : ""));
     }
     defModels();
-    var defE = $("#defEffort"); if (defE) defE.value = ["none", "minimal", "low", "medium", "high", "xhigh", "max"].indexOf(def.effort) >= 0 ? def.effort : "none";
-    defProv.onchange = function () { def.modelId = null; defModels() };
+    var defE = $("#defEffort"); if (defE) { var pv = defProv.value; effortsFor(pv).then(function (ev) { defE.innerHTML = ev.map(function (e) { return "<option value=" + esc(e) + ">" + esc(e) + "</option>" }).join(""); if (ev.indexOf(def.effort) >= 0) defE.value = def.effort; else defE.value = ev[0]; }).catch(function () {}); }    defProv.onchange = function () { def.modelId = null; defModels() };
     $("#addProv").onclick = function () {
       var id = prompt("provider id (lowercase, unique)", "my-provider"); if (!id) return;
       id = id.trim().toLowerCase().split(/[^a-z0-9-]/).filter(Boolean).join("-");
