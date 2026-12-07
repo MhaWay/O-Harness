@@ -753,8 +753,11 @@ function showView(name) {
   var effortCache = {};
   async function effortsFor(providerId) {
     if (effortCache[providerId]) return effortCache[providerId];
+    var prov = ((S.settings || {}).providers || []).filter(function (p) { return p.id === providerId })[0];
+    var base = prov ? prov.baseUrl : null;
+    if (!base) return S_EFFORTS;
     try {
-      var r = await rpc("models.fetch", { providerId: providerId });
+      var r = await rpc("models.fetch", { baseUrl: base });
       var ev = (r && r.efforts && r.efforts.length) ? r.efforts : S_EFFORTS;
       effortCache[providerId] = ev;
       return ev;
