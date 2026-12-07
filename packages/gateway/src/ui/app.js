@@ -1427,7 +1427,8 @@ function showView(name) {
         var i = +b.dataset.pfetch; var tr = b.closest("tr");
         tr.querySelector("[data-f=models]").textContent = "...";
         try {
-          var models = await rpc("models.fetch", { providerId: S.settings.providers[i].id });
+          var ppf = S.settings.providers[i];
+          var models = await rpc("models.fetch", { baseUrl: ppf.baseUrl, apiKey: ppf.apiKey });
           var list = (models && models.models ? models.models : models) || [];
           var names = list.map(function (x) { return typeof x === "string" ? x : x.id });
           var pp = S.settings.providers[i]; var oldm = {}; (pp.models || []).forEach(function (x) { if (x && x.id) oldm[x.id] = x });
