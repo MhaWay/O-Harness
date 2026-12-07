@@ -136,7 +136,6 @@ export class Gateway {
   projects: ProjectRuntime;
   self: SelfRuntime;
   connections: ConnectionsRuntime;
-  skills: SkillsRuntime;
 
   #server: Server | null = null;
   #clientSockets = new Set<WebSocket>();
@@ -227,7 +226,7 @@ export class Gateway {
       },
       voiceCfg: () => this.voice.get(),
       obsidian: new ObsidianRuntime(process.env.OH_OBSIDIAN_VAULT || '/root/Obsidian'),
-      skills: this.skills,
+      skills: new SkillsRuntime(join(dataDirOf(dataDir), 'skills')),
       connectionRemove: (id) => this.connections.remove(id),
     });
     this.scheduler = new SchedulerRuntime({
@@ -263,7 +262,6 @@ export class Gateway {
       audit: this.audit,
       toolNames: (deviceId) => { try { return (this.tools.list()[deviceId] ?? []).map((t) => t.name); } catch { return undefined; } },
     });
-    this.skills = new SkillsRuntime(join(dataDirOf(dataDir), 'skills'));
     this.config = {
       host: config.host ?? "0.0.0.0",
       port: config.port ?? base.port,
