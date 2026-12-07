@@ -1222,13 +1222,14 @@ function showView(name) {
     } catch (e) { host.innerHTML = '<div class="empty">' + esc(String(e)) + "</div>" }
   }
   function voiceSectionHtml() {
-    return "<h3 style='margin:16px 0 8px'>Voice</h3>" +
-      "<div class='row'><span style='width:130px' class='dim'>dictation / asr</span><select id='vAsrProvider' style='width:100px'><option value='nemotron'>nemotron</option><option value='lfm3'>lfm3</option></select><input id='vAsrUrl' style='width:220px' placeholder='http://127.0.0.1:8091'><input id='vAsrModel' style='width:160px' placeholder='model id'><label style='display:flex;gap:6px;align-items:center'><input id='vAsrOn' type='checkbox'> enabled</label></div>" +
-      "<div class='row'><span style='width:130px' class='dim'>tts</span><select id='vTtsProvider' style='width:90px'><option value='lfm3'>lfm3</option><option value='zonos3'>zonos3</option></select><input id='vTtsUrl' style='width:220px' placeholder='http://127.0.0.1:8090'><input id='vTtsModel' style='width:100px' placeholder='zonos3'><input id='vTtsVoice' style='width:160px' placeholder='voice id'><label style='display:flex;gap:6px;align-items:center'><input id='vTtsOn' type='checkbox'> enabled</label></div>" +
-      "<div class='row'><span style='width:130px' class='dim'>language</span><input id='vLang' style='width:90px' placeholder='italian'></div>" +
-      "<div class='row'><span style='width:130px' class='dim'>realtime</span><input id='vRtUrl' style='width:280px' placeholder='ws://127.0.0.1:8024/'><select id='vVoice'><option value='female'>female</option><option value='male'>male</option></select><label style='display:flex;gap:6px;align-items:center'><input id='vAuto' type='checkbox'> auto-speak replies</label></div>" +
-      "<div class='row'><button class='ghost' id='vProbe'>test voice services</button><button class='primary' id='vSave'>save voice settings</button><span id='vOut' class='dim'></span></div>";
+    return '<div class="setcard"><h3>Voice</h3>' +
+      '<div class="srow"><span class="slab">Dictation / ASR</span><select id="vAsrProvider"><option value="nemotron">nemotron</option><option value="lfm3">lfm3</option></select><input id="vAsrUrl" style="flex:1;min-width:160px" placeholder="http://127.0.0.1:8091"><input id="vAsrModel" style="min-width:110px" placeholder="model id"><label style="display:flex;gap:6px;align-items:center"><input id="vAsrOn" type="checkbox"> enabled</label></div>' +
+      '<div class="srow"><span class="slab">TTS</span><select id="vTtsProvider"><option value="lfm3">lfm3</option><option value="zonos3">zonos3</option></select><input id="vTtsUrl" style="flex:1;min-width:160px" placeholder="http://127.0.0.1:8090"><input id="vTtsModel" style="min-width:90px" placeholder="zonos3"><input id="vTtsVoice" style="min-width:110px" placeholder="voice id"><label style="display:flex;gap:6px;align-items:center"><input id="vTtsOn" type="checkbox"> enabled</label></div>' +
+      '<div class="srow"><span class="slab">Language</span><input id="vLang" style="min-width:90px" placeholder="italian"></div>' +
+      '<div class="srow"><span class="slab">Realtime</span><input id="vRtUrl" style="flex:1;min-width:180px" placeholder="ws://127.0.0.1:8024/"><select id="vVoice"><option value="female">female</option><option value="male">male</option></select><label style="display:flex;gap:6px;align-items:center"><input id="vAuto" type="checkbox"> auto-speak replies</label></div>' +
+      '<div class="srow"><button class="ghost" id="vProbe">test voice services</button><button class="primary" id="vSave">save voice settings</button><span id="vOut" class="dim"></span></div></div>';
   }
+
   async function loadVoiceCard() {
     try {
       var v = await rpc("voice.get", {});
@@ -1251,17 +1252,15 @@ function showView(name) {
     } catch (e) { /* voice rpc unavailable */ }
   }
   function authSectionHtml() {
-    return "<h3 style='margin:16px 0 8px'>Access</h3>" +
-      "<div class='row'><span style='width:130px' class='dim'>master password</span>" +
-      "<input id='pwSet1' type='password' placeholder='new password (min 8 chars)' style='width:200px'>" +
-      "<input id='pwSet2' type='password' placeholder='confirm' style='width:120px'>" +
-      "<button class='ghost' id='pwSave'>set password</button><span id='pwOut' class='dim'></span></div>" +
-      "<div class='row'><span style='width:130px' class='dim'>token login</span><label style='display:flex;gap:6px;align-items:center'><input id='tokEnabled' type='checkbox'> allow the raw token (" +
-      (S.tokenEnabled ? "on" : "off") + ")</label><span class='dim'>saved in ~/.o-harness/config.json</span><button class='ghost' id='tokSave'>apply</button></div>" +
-      "<div class='row'><span style='width:130px' class='dim'>login sessions</span><span id='sessOut' class='dim'>loading…</span></div>" +
-      "<table><tbody id='authSess'></tbody></table>" +
-      "<div class='row'><button class='ghost' id='logoutBtn'>log out of this browser</button><button class='ghost' id='oauthCfg'>+ configure oauth provider</button><span id='authOut' class='dim'></span></div>";
+    return '<div class="setcard"><h3>Access &amp; security</h3>' +
+      '<div class="srow"><label class="slab" for="pwSet1">Password</label><input id="pwSet1" type="password" placeholder="new password (min 8 chars)"><input id="pwSet2" type="password" placeholder="confirm"></div>' +
+      '<div class="srow"><span class="slab"></span><button class="ghost" id="pwSave">set password</button><span id="pwOut" class="dim"></span></div>' +
+      '<div class="srow"><span class="slab">Token login</span><label style="display:flex;gap:6px;align-items:center"><input id="tokEnabled" type="checkbox"> allow the raw token (' + (S.tokenEnabled ? "on" : "off") + ')</label><span class="dim">saved in ~/.o-harness/config.json</span><button class="ghost" id="tokSave">apply</button></div>' +
+      '<div class="srow"><span class="slab">Sessions</span><span id="sessOut" class="dim">loading…</span></div>' +
+      '<table><tbody id="authSess"></tbody></table>' +
+      '<div class="srow" style="margin-top:8px"><button class="ghost" id="logoutBtn">log out of this browser</button><button class="ghost" id="oauthCfg">+ configure oauth provider</button><span id="authOut" class="dim"></span></div></div>';
   }
+
   async function loadAuthPanel() {
     try {
       var info = await (await fetch("/auth/info")).json();
@@ -1316,8 +1315,12 @@ function showView(name) {
       }, "save");
   }
   function backupSectionHtml() {
-    return '<h2>Backups</h2><div class="card"><p class="dim">Automatic encrypted-at-rest data-dir snapshots (~1h after boot, then daily). Restore needs a gateway restart.</p><div class="row"><button class="ghost" id="bkRun">Back up now</button><button class="ghost" id="bkRefresh">Refresh</button><span id="bkOut" class="dim"></span></div><table><tbody id="bkRows"></tbody></table></div>';
+    return '<div class="setcard"><h3>Backups</h3>' +
+      '<p class="dim" style="font-size:12px;margin:0 0 10px">Automatic encrypted-at-rest data-dir snapshots (~1h after boot, then daily). Restore needs a gateway restart.</p>' +
+      '<div class="srow"><button class="ghost" id="bkRun">Back up now</button><button class="ghost" id="bkRefresh">Refresh</button><span id="bkOut" class="dim"></span></div>' +
+      '<table><tbody id="bkRows"></tbody></table></div>';
   }
+
   async function loadBackupPanel() {
     try {
       var r = await rpc("backup.list", {});
@@ -1333,8 +1336,9 @@ function showView(name) {
   }
 
   function cacheSectionHtml() {
-    return '<h3 style="margin:16px 0 8px">Model cache</h3><div class="row"><span id="cacheOut" class="dim">loading...</span><button class="ghost" id="cacheClear">Clear cache</button></div>';
+    return '<div class="setcard"><h3>Model cache</h3><div class="srow"><span id="cacheOut" class="dim">loading...</span><button class="ghost" id="cacheClear">Clear cache</button></div></div>';
   }
+
   async function loadCachePanel() {
     var el = $("#cacheOut"); if (!el) return;
     try {
@@ -1361,16 +1365,19 @@ function showView(name) {
         "<td><button class='ghost' data-pfetch='" + i + "'>fetch models</button> <button class='ghost' data-ptest='" + i + "'>test</button> <button class='ghost danger' data-pdel='" + i + "'>x</button></td></tr>";
     }).join("");
     $("#v-settings").innerHTML =
-      '<h2 class="sec">Settings</h2>' +
-      '<div class="row"><span style="width:130px" class="dim">default model</span><select id="defProv" style="min-width:180px">' +
-      (st.providers || []).map(function (p) { return "<option value='" + esc(p.id) + "'" + (p.id === def.providerId ? " selected" : "") + ">" + esc(p.name) + "</option>" }).join("") +
-      '</select><select id="defModel" style="min-width:200px"></select>' +
-      '<select id="defEffort"><option value="none">thinking off</option><option value="low">low</option><option value="medium">medium</option><option value="xhigh">high</option></select></div>' +
-      '<div class="row"><span style="width:130px" class="dim">self-update</span><label style="display:flex;gap:6px;align-items:center"><input id="allowUp" type="checkbox"' + (st.allowSelfUpdate ? " checked" : "") + "> allow model self-update</label><button class='ghost' id='checkUp'>Check for updates</button><span id=upOut class=dim></span></div>" +
-      "<h3 style='margin:16px 0 8px'>Providers</h3><table><tr><th>name</th><th>base url</th><th>api key</th><th>default model</th><th>models</th><th></th></tr><tbody id='provRows'>" + rows + "</tbody></table>" +
-      "<div class='row' style='margin-top:12px'><button class='ghost' id='addProv'>+ Add provider</button><button class='primary' id='saveProv'>Save settings</button><span id='setOut' class='dim'></span></div>" +
-      authSectionHtml() +
-      voiceSectionHtml() + cacheSectionHtml() + backupSectionHtml();
+      '<h2 class="sec">Settings</h2><div class="setgrid">' +
+      '<div class="setcard"><h3>Default model</h3>' +
+      '<div class="srow"><label class="slab" for="defProv">Provider</label><select id="defProv" class="sctl">' +
+      (st.providers || []).map(function (p) { return "<option value='" + esc(p.id) + "'" + (p.id === def.providerId ? " selected" : "") + ">" + esc(p.name) + "</option>" }).join('') +
+      '</select></div>' +
+      '<div class="srow"><label class="slab" for="defModel">Model</label><select id="defModel" class="sctl"></select></div>' +
+      '<div class="srow"><label class="slab" for="defEffort">Thinking</label><select id="defEffort" class="sctl"><option value="none">thinking off</option><option value="low">low</option><option value="medium">medium</option><option value="xhigh">high</option></select></div></div>' +
+      '<div class="setcard"><h3>System</h3>' +
+      '<div class="srow"><span class="slab">Self-update</span><label style="display:flex;gap:6px;align-items:center"><input id="allowUp" type="checkbox"' + (st.allowSelfUpdate ? " checked" : "") + '> allow model self-update</label></div>' +
+      '<div class="srow"><span class="slab"></span><button class="ghost" id="checkUp">Check for updates</button><span id="upOut" class="dim"></span></div></div>' +
+      '<div class="setcard wide"><h3>Providers</h3><div class="twrap"><table><tr><th>name</th><th>base url</th><th>api key</th><th>default model</th><th>models</th><th></th></tr><tbody id="provRows">' + rows + '</tbody></table></div>' +
+      '<div class="srow" style="margin-top:10px"><button class="ghost" id="addProv">+ Add provider</button><button class="primary" id="saveProv">Save settings</button><span id="setOut" class="dim"></span></div></div>' +
+      authSectionHtml() + voiceSectionHtml() + cacheSectionHtml() + backupSectionHtml() + '</div>';
     loadAuthPanel();
     loadVoiceCard();
     loadCachePanel();
@@ -1410,7 +1417,16 @@ function showView(name) {
       fillModel($("#defModel"), names, def.modelId || (names.length ? names[0] : ""));
     }
     defModels();
-    var defE = $("#defEffort"); if (defE) { var pv = defProv.value; effortsFor(pv).then(function (ev) { defE.innerHTML = ev.map(function (e) { return "<option value=" + esc(e) + ">" + esc(e) + "</option>" }).join(""); if (ev.indexOf(def.effort) >= 0) defE.value = def.effort; else defE.value = ev[0]; }).catch(function () {}); }    defProv.onchange = function () { def.modelId = null; defModels() };
+    function fillDefEffort() {
+      var defE = $("#defEffort"); if (!defE) return;
+      var pv = defProv.value;
+      effortsFor(pv).then(function (ev) {
+        defE.innerHTML = ev.map(function (e) { return "<option value=" + esc(e) + ">" + esc(e) + "</option>" }).join("");
+        if (ev.indexOf(def.effort) >= 0) defE.value = def.effort; else defE.value = ev[0];
+      }).catch(function () {});
+    }
+    fillDefEffort();
+    defProv.onchange = function () { def.modelId = null; defModels(); fillDefEffort() };
     $("#addProv").onclick = function () {
       var id = prompt("provider id (lowercase, unique)", "my-provider"); if (!id) return;
       id = id.trim().toLowerCase().split(/[^a-z0-9-]/).filter(Boolean).join("-");
