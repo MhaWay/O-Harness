@@ -12,6 +12,7 @@ import { Bus, PluginHost, Registry, RpcRouter, SessionsStore, MemoryStore, Pairi
 import { SchedulerRuntime } from './scheduler.ts';
 import { InitiativeRuntime } from './initiative.ts';
 import { ProjectRuntime } from './projects.ts';
+import { ObsidianRuntime } from './obsidian.ts';
 import { ConnectionsRuntime } from './connections.ts';
 import { SelfRuntime } from './self.ts';
 import { ToolBroker, type OfferedTool } from "./toolbroker.ts";
@@ -214,6 +215,16 @@ export class Gateway {
       projectSetNotes: (id, notes) => { const p = this.projects.update(id, { notes }); return p ? { id: p.id, name: p.name, notes: p.notes } : null; },
       connections: () => this.connections.list(),
       connectionUpsert: (p2) => { const c = this.connections.upsert({ ...p2, createdBy: 'model' }); return c ? { id: c.id, kind: c.kind, name: c.name, status: c.status, details: c.details, updatedAt: c.updatedAt } : null; },
+      voiceTts: async (text, voice) => {
+        const cfg = this.voice.get();
+        return voiceTts({ ...cfg.tts, voice: voice || cfg.tts.voice }, text);
+      },
+      voiceAsr: async (b64, lang) => {
+        const cfg = this.voice.get();
+        return voiceAsr(cfg.asr, b64, lang);
+      },
+      voiceCfg: () => this.voice.get(),
+      obsidian: new ObsidianRuntime(process.env.OH_OBSIDIAN_VAULT || '/root/Obsidian'),
       connectionRemove: (id) => this.connections.remove(id),
     });
     this.scheduler = new SchedulerRuntime({

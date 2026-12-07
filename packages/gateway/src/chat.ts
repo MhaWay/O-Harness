@@ -1,7 +1,9 @@
 // Chat: conversational interface bound to a persistent session, with a bounded tool loop.
 // History = session entries of kind 'chat' (user/assistant); memory injected as context.
 // Tools: local exec/fs/memory + device-offered tools ("<deviceId>:<tool>", may prompt owner).
-import { statSync } from "node:fs";
+import { statSync, mkdirSync } from "node:fs";
+import { ObsidianRuntime } from "./obsidian.ts";
+import { voiceTts, voiceAsr, type VoiceConfig } from "./voice.ts";
 import { basename } from "node:path";
 import { chatOnce, chatOnceStream, type SettingsStore } from "./models.ts";
 import type { SessionsStore, MemoryStore } from "@o-harness/core";
@@ -38,11 +40,17 @@ export interface ChatOptions {
   connections?: () => Array<{ id: string; kind: string; name: string; status: string; details: string; config: Record<string, string>; updatedAt: number; createdBy: string }>;
   connectionUpsert?: (p: { kind?: string; name?: string; status?: string; details?: string; config?: Record<string, string>; id?: string }) => { id: string; kind: string; name: string; status: string; details: string; updatedAt: number } | null;
   connectionRemove?: (id: string) => boolean;
+  /** TTS/ASR via the configured voice services (dedicated audio tools). */
+  voiceTts?: (text: string, voice?: string) => Promise<Uint8Array>;
+  voiceAsr?: (audioB64: string, language?: string) => Promise<string>;
+  voiceCfg?: () => VoiceConfig;
+  /** Obsidian vault runtime (markdown notes memory). */
+  obsidian?: ObsidianRuntime;
 }
 
 /** Persona prompts selected by session kind (core = Ordis, dot = dots-style worker). */
-const CORE_PERSONA = "You are Ordis, the main O-Harness assistant running on the user’s own hardware (gateway + devices + minions). You can do anything the user asks and you administer the dots (dedicated worker sessions) and minions: create/list/inspect/kill them, schedule them, manage devices, settings, memory and logs. When asked for bigger work, offer to delegate it to a dot or minion. ";
-const DOT_PERSONA = "You are a dot: a dedicated O-Harness worker session, in the spirit of always-on AI agents. You own this conversation and its task. Work autonomously with your tools until the task is done, report progress clearly, and ask the user only when genuinely blocked. You can be asked by Ordis (the main assistant) or directly by the user. ";
+// Persona prompts removed per user request.
+
 const CHAT_SYSTEM = "You are O-Harness, a personal assistant running on the user's own hardware (gateway + devices + minions). " +
   "You can act: use tools to check things (exec, read_file, write_file), consult memory (memory_search), save durable facts (memory_add), " +
   "or call device tools named <deviceId>:<tool> (the device owner may be asked to approve). Prefer action over speculation; when something " +
@@ -148,6 +156,38 @@ const LOCAL_TOOLS = [
     name: "connection_set",
     description: "Create or update a connection (integration) between the harness and an external service. YOU configure it from what the user tells you (tokens, URLs, account names) - the user never hand-edits config. kind: github|calendar|email|home-assistant|other. status: configured|error|disabled. config: key-value pairs incl. tokens/secrets (stored locally, masked in the GUI). details: one-line human summary of what it is for. Args: {kind, name, status?, details?, config?, id? (id of an existing connection to update)}.",
     parameters: { type: "object", properties: { kind: { type: "string" }, name: { type: "string" }, status: { type: "string", enum: ["configured", "error", "disabled"] }, details: { type: "string" }, config: { type: "object" }, id: { type: "string" } }, required: ["kind", "name"] },
+  },
+  {
+  },
+  {
+    name: "tts_speak",
+    description: "Generate audio from text using the configured TTS service. Returns {path, size, url} - the file is auto-exposed as a playable card in chat. Use for: reading notes aloud, voice messages, accessibility, or any spoken output. Args: {text, voice? (optional voice id override)}",
+    parameters: { type: "object", properties: { text: { type: "string" }, voice: { type: "string" } }, required: ["text"] },
+  },
+  {
+    name: "asr_transcribe",
+    description: "Transcribe audio to text using the configured ASR service. Provide base64-encoded audio. Returns {text}. Use for: voice notes from the user, meeting recordings, dictation. Args: {audio_b64, language?}",
+    parameters: { type: "object", properties: { audio_b64: { type: "string" }, language: { type: "string" } }, required: ["audio_b64"] },
+  },
+  {
+    name: "obsidian_list",
+    description: "List markdown notes in the Obsidian vault. Returns notes sorted by modification time. Use to discover what the user has written, find related notes, or check vault structure. Args: {prefix? (filter by folder), limit?}",
+    parameters: { type: "object", properties: { prefix: { type: "string" }, limit: { type: "number" } }, required: [] },
+  },
+  {
+    name: "obsidian_read",
+    description: "Read a note from the Obsidian vault. Returns the markdown content. Use to consult the user knowledge base before answering. Args: {name (note path relative to vault)}",
+    parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+  },
+  {
+    name: "obsidian_write",
+    description: "Write or append to a note in the Obsidian vault. Use to save durable knowledge, meeting notes, decisions, or anything the user wants recorded in their vault. Args: {name, content, append? (default false = overwrite)}",
+    parameters: { type: "object", properties: { name: { type: "string" }, content: { type: "string" }, append: { type: "boolean" } }, required: ["name", "content"] },
+  },
+  {
+    name: "obsidian_search",
+    description: "Search across all markdown notes in the Obsidian vault. Returns matching lines with note names and line numbers. Use to find relevant context before answering or to locate specific information. Args: {query, limit?}",
+    parameters: { type: "object", properties: { query: { type: "string" }, limit: { type: "number" } }, required: ["query"] },
   },
   {
     name: "connection_remove",
@@ -271,7 +311,7 @@ export class ChatRuntime {
     }
     const environment = envLines.length ? "ENVIRONMENT (where you and the user are):" + "\n" + envLines.join("\n") + "\n\n" : "";
     const messages: any[] = [
-      { role: "system", content: ((opts.persona ?? this.#opts.persona) === "dot" ? DOT_PERSONA : (opts.persona ?? this.#opts.persona) === "core" ? CORE_PERSONA : CHAT_SYSTEM) + "\n\n" + environment + contextBlock },
+      { role: "system", content: CHAT_SYSTEM + "\n\n" + environment + contextBlock },
       ...history,
     ];
 
@@ -404,6 +444,46 @@ export class ChatRuntime {
               try { content = { connections: (this.#opts.connections?.() ?? []).map((c) => ({ ...c, config: Object.fromEntries(Object.entries(c.config ?? {}).map(([k, v]) => [k, /(token|secret|key|password|apikey|api_key|credential)/i.test(k) ? String(v).slice(0, 4) + "...." : String(v)])) })) }; } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "connection_set") {
               try { const c = this.#opts.connectionUpsert?.({ kind: String(args.kind), name: String(args.name), status: args.status ? String(args.status) : undefined, details: args.details ? String(args.details) : undefined, config: args.config && typeof args.config === "object" ? args.config : undefined, id: args.id ? String(args.id) : undefined }); content = c ? { ok: true, connection: c } : "tool error: connection_upsert not wired"; } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "tts_speak") {
+              try {
+                if (!this.#opts.voiceTts) { content = { error: "voiceTts not wired" }; }
+                else {
+                  const wav = await this.#opts.voiceTts(String(args.text), args.voice ? String(args.voice) : undefined);
+                  const dir = this.#opts.voiceCfg ? this.#opts.voiceCfg().tts.url : "http://127.0.0.1:8090";
+                  const fname = "tts-" + Date.now() + ".wav";
+                  const { join } = await import("node:path");
+                  const { tmpdir } = await import("node:os");
+                  const { writeFileSync } = await import("node:fs");
+                  const path = join(tmpdir(), fname);
+                  writeFileSync(path, Buffer.from(wav));
+                  content = { ok: true, path, size: wav.length, url: "/file?path=" + encodeURIComponent(path), name: fname, kind: "audio", mime: "audio/wav" };
+                }
+              } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "asr_transcribe") {
+              try {
+                if (!this.#opts.voiceAsr) { content = { error: "voiceAsr not wired" }; }
+                else { const text = await this.#opts.voiceAsr(String(args.audio_b64), args.language ? String(args.language) : undefined); content = { ok: true, text }; }
+              } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "obsidian_list") {
+              try {
+                if (!this.#opts.obsidian) { content = { error: "obsidian not wired" }; }
+                else { const notes = this.#opts.obsidian.list(args.prefix ? String(args.prefix) : undefined, Number(args.limit ?? 50)); content = { notes: notes.map(n => ({ name: n.name, size: n.size, mtime: n.mtime })) }; }
+              } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "obsidian_read") {
+              try {
+                if (!this.#opts.obsidian) { content = { error: "obsidian not wired" }; }
+                else { const text = this.#opts.obsidian.read(String(args.name)); content = text !== null ? { ok: true, text } : { error: "note not found" }; }
+              } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "obsidian_write") {
+              try {
+                if (!this.#opts.obsidian) { content = { error: "obsidian not wired" }; }
+                else { const r = this.#opts.obsidian.write(String(args.name), String(args.content), Boolean(args.append)); content = { ok: r.ok, path: r.path }; }
+              } catch (err) { content = "tool error: " + String(err); }
+            } else if (name === "obsidian_search") {
+              try {
+                if (!this.#opts.obsidian) { content = { error: "obsidian not wired" }; }
+                else { const hits = this.#opts.obsidian.search(String(args.query), Number(args.limit ?? 10)); content = { hits }; }
+              } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "connection_remove") {
               try { content = { ok: this.#opts.connectionRemove?.(String(args.id)) ?? false }; } catch (err) { content = "tool error: " + String(err); }
             } else if (name === "share_file") {
