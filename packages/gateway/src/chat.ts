@@ -158,8 +158,6 @@ const LOCAL_TOOLS = [
     parameters: { type: "object", properties: { kind: { type: "string" }, name: { type: "string" }, status: { type: "string", enum: ["configured", "error", "disabled"] }, details: { type: "string" }, config: { type: "object" }, id: { type: "string" } }, required: ["kind", "name"] },
   },
   {
-  },
-  {
     name: "tts_speak",
     description: "Generate audio from text using the configured TTS service. Returns {path, size, url} - the file is auto-exposed as a playable card in chat. Use for: reading notes aloud, voice messages, accessibility, or any spoken output. Args: {text, voice? (optional voice id override)}",
     parameters: { type: "object", properties: { text: { type: "string" }, voice: { type: "string" } }, required: ["text"] },
