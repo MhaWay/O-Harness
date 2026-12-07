@@ -757,7 +757,7 @@ function showView(name) {
     var p = ((S.settings || {}).providers || []).filter(function (x) { return x.id === providerId })[0];
     if (!p) return null;
     if (Array.isArray(p.levels) && p.levels.length) return p.levels;
-    var m = (p.models || []).filter(function (x) { return x && x.id === ((S.settings || {}).default || {}).modelId })[0];
+    var m = (p.models || []).filter(function (x) { return x && x.id === p.modelId })[0];
     if (m && Array.isArray(m.reasoningEfforts) && m.reasoningEfforts.length) return m.reasoningEfforts.map(function (v) { return { label: v, value: v } });
     return null;
   }
@@ -796,8 +796,13 @@ function showView(name) {
     el.textContent = (def.modelId ? String(def.modelId) : "no model") + (def.effort && def.effort !== "none" ? " \u00b7 thinking: " + levelLabelFor(def.providerId, def.effort) : "");
     el.title = (prov ? (prov.name || prov.id) + " / " : "") + "click Settings to change";
     var es = $("#effortSel");
-    if (es && def.providerId) { effortsFor(def.providerId).then(function (ev) { fillEffortSel(ev, def.effort || "none"); }).catch(function () {}); }
-    else if (es && st.default) { es.value = S_EFFORTS.indexOf(def.effort) >= 0 ? def.effort : "none"; }  }
+    if (es && def.providerId) {
+      effortsFor(def.providerId).then(function (ev) {
+        // only fill if not already in sync
+        if (es.value && ev.indexOf(es.value) >= 0) return;
+        fillEffortSel(ev, def.effort || ev[0]);
+      }).catch(function () {});
+    }  }
   function renderStatusFoot() {
     var el = $("#statusFoot"); if (!el) return;
     var n = (S.sessions || []).length;
