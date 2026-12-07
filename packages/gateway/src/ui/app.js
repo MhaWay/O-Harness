@@ -350,7 +350,7 @@ function showView(name) {
     if (cmd === "help") { slashInfo("<b>slash commands</b><br>" + SLASH.map(function (c) { return "/<b>" + c[0] + "</b> <span class='dim'>" + c[1] + "</span>" }).join("<br>")); return true }
     if (cmd === "new") { var s = await rpc("sessions.create", { title: "chat " + fmtT(Date.now()) }); await loadSessionsCount(); await openChat(s.id); showView("chat"); slashInfo("started session " + esc(String(s.id).slice(0, 8))); return true }
     if (cmd === "rename") { if (!arg) { slashInfo("usage: /rename &lt;title&gt;"); return true } await rpc("sessions.rename", { id: S.session, title: arg }); await loadSessionsCount(); slashInfo("renamed session to <b>" + esc(arg) + "</b>"); return true }
-    if (cmd === "thinking") { var lv = arg.toLowerCase(); var sel = $("#effortSel"); var defProvId = (S.settings && S.settings.default) ? S.settings.default.providerId : null; var useList = defProvId ? (effortCache[defProvId] || S_EFFORTS) : S_EFFORTS; if (useList.indexOf(lv) < 0 || !sel) { slashInfo("usage: /thinking " + useList.join("|")); return true } sel.value = lv; toast("thinking: " + lv, "ok"); slashInfo("effort set to <b>" + lv + "</b>"); return true }    if (cmd === "models") { var st = await rpc("settings.get", {}); var lines = []; (st.providers || []).forEach(function (p) { (p.models || []).forEach(function (mod) { lines.push(mod.id === ((st.default || {}).modelId) ? "<b>" + esc(mod.id) + "</b> (" + esc(p.id) + ")" : esc(mod.id) + " <span class='dim'>" + esc(p.id) + "</span>") }) }); slashInfo(lines.length ? lines.join("<br>") : "no models configured"); return true }
+    if (cmd === "thinking") { var lv = arg.toLowerCase(); var sel = $("#effortSel"); var defProvId = (S.settings && S.settings.default) ? S.settings.default.providerId : null; var useList = defProvId ? (effortCache[defProvId] || S_EFFORTS) : S_EFFORTS; var useLabs = useList.map(function (v) { return defProvId ? levelLabelFor(defProvId, v) : v }); if (useList.indexOf(lv) < 0 || !sel) { slashInfo("usage: /thinking " + useLabs.join("|")); return true } sel.value = lv; var lvLab = defProvId ? levelLabelFor(defProvId, lv) : lv; toast("thinking: " + lvLab, "ok"); slashInfo("effort set to <b>" + lvLab + "</b>"); slashInfo("effort set to <b>" + lv + "</b>"); return true }    if (cmd === "models") { var st = await rpc("settings.get", {}); var lines = []; (st.providers || []).forEach(function (p) { (p.models || []).forEach(function (mod) { lines.push(mod.id === ((st.default || {}).modelId) ? "<b>" + esc(mod.id) + "</b> (" + esc(p.id) + ")" : esc(mod.id) + " <span class='dim'>" + esc(p.id) + "</span>") }) }); slashInfo(lines.length ? lines.join("<br>") : "no models configured"); return true }
     if (cmd === "memory") { if (!arg) { slashInfo("usage: /memory &lt;query&gt;"); return true } var hits = (await rpc("memory.search", { query: arg, limit: 8 })) || []; var out = hits.map(function (h) { var t = (h.memory && h.memory.text) || h.text || ""; return "· " + esc(String(t).slice(0, 160)) }).join("<br>"); slashInfo(hits.length ? out : "no memory matches <i>" + esc(arg) + "</i>"); return true }
     if (cmd === "export") { var a = document.createElement("a"); a.href = "/sessions/export?session=" + encodeURIComponent(S.session) + "&token=" + encodeURIComponent(window.OH.getToken()); a.download = S.session + ".md"; document.body.appendChild(a); a.click(); a.remove(); slashInfo("downloading " + esc(String(S.session)) + ".md"); return true }
     if (cmd === "pin") { var cur = ((S.sessions.filter(function (x) { return x.id === S.session })[0] || {})).pinned; await rpc("sessions.pin", { id: S.session, pinned: !cur }); await loadSessionsCount(); slashInfo(cur ? "unpinned" : "pinned session"); return true }
@@ -751,7 +751,19 @@ function showView(name) {
   }
   var S_EFFORTS = ["none","minimal","low","medium","high","xhigh","max"];
   var effortCache = {};
+  // Provider effort levels (dsh-style): [{label, value}] configured in Settings > Providers.
+  // Falls back to the model entry reasoningEfforts, then to the server probe, then S_EFFORTS.
+  function providerLevels(providerId) {
+    var p = ((S.settings || {}).providers || []).filter(function (x) { return x.id === providerId })[0];
+    if (!p) return null;
+    if (Array.isArray(p.levels) && p.levels.length) return p.levels;
+    var m = (p.models || []).filter(function (x) { return x && x.id === ((S.settings || {}).default || {}).modelId })[0];
+    if (m && Array.isArray(m.reasoningEfforts) && m.reasoningEfforts.length) return m.reasoningEfforts.map(function (v) { return { label: v, value: v } });
+    return null;
+  }
   async function effortsFor(providerId) {
+    var lv = providerLevels(providerId);
+    if (lv) return lv.map(function (x) { return x.value });
     if (effortCache[providerId]) return effortCache[providerId];
     var prov = ((S.settings || {}).providers || []).filter(function (p) { return p.id === providerId })[0];
     var base = prov ? prov.baseUrl : null;
@@ -763,16 +775,25 @@ function showView(name) {
       return ev;
     } catch (e) { return S_EFFORTS; }
   }
+  function levelLabelFor(providerId, value) {
+    var lv = providerLevels(providerId) || [];
+    for (var i = 0; i < lv.length; i++) if (lv[i].value === value) return lv[i].label;
+    return value;
+  }
   function fillEffortSel(list, cur) {
     var es = $("#effortSel"); if (!es) return;
-    es.innerHTML = list.map(function (e) { return "<option value=" + esc(e) + ">thinking: " + esc(e) + "</option>" }).join("");
+    var defProvId = (S.settings && S.settings.default) ? S.settings.default.providerId : null;
+    es.innerHTML = list.map(function (e) {
+      var lab = defProvId ? levelLabelFor(defProvId, e) : e;
+      return "<option value=" + esc(e) + ">thinking: " + esc(lab) + "</option>";
+    }).join("");
     if (list.indexOf(cur) >= 0) es.value = cur; else es.value = list[0];
   }
   function renderModelPill() {
     var el = $("#modelPill"); if (!el) return;
     var st = S.settings || {}; var def = st.default || {};
     var prov = (st.providers || []).filter(function (p) { return p.id === def.providerId })[0];
-    el.textContent = (def.modelId ? String(def.modelId) : "no model") + (def.effort && def.effort !== "none" ? " \u00b7 thinking: " + def.effort : "");
+    el.textContent = (def.modelId ? String(def.modelId) : "no model") + (def.effort && def.effort !== "none" ? " \u00b7 thinking: " + levelLabelFor(def.providerId, def.effort) : "");
     el.title = (prov ? (prov.name || prov.id) + " / " : "") + "click Settings to change";
     var es = $("#effortSel");
     if (es && def.providerId) { effortsFor(def.providerId).then(function (ev) { fillEffortSel(ev, def.effort || "none"); }).catch(function () {}); }
@@ -1362,7 +1383,7 @@ function showView(name) {
         "<td><input type='password' data-f='key' placeholder='" + (p.apiKey ? "set" : "none") + "' style='width:110px'></td>" +
         "<td><select data-f='model' style='min-width:170px'>" + modelNames.map(function (n) { return "<option>" + esc(n) + "</option>" }).join("") + "</select></td>" +
         "<td class='dim' data-f='models'>" + modelNames.length + " known</td>" +
-        "<td><button class='ghost' data-pfetch='" + i + "'>fetch models</button> <button class='ghost' data-ptest='" + i + "'>test</button> <button class='ghost danger' data-pdel='" + i + "'>x</button></td></tr>";
+        "<td><button class='ghost' data-pfetch='" + i + "'>fetch models</button> <button class='ghost' data-plev='" + i + "'>reasoning levels</button> <button class='ghost' data-ptest='" + i + "'>test</button> <button class='ghost danger' data-pdel='" + i + "'>x</button></td></tr>";
     }).join("");
     $("#v-settings").innerHTML =
       '<h2 class="sec">Settings</h2><div class="setgrid">' +
@@ -1462,6 +1483,60 @@ function showView(name) {
         catch (e) { b.textContent = "test"; toast(String(e), "err") }
       };
     });
+    $$("[data-plev]").forEach(function (b) {
+      b.onclick = function () {
+        var i = +b.dataset.plev;
+        var p = S.settings.providers[i];
+        if (!p) return;
+        var levels = Array.isArray(p.levels) && p.levels.length ? p.levels.slice() : S_EFFORTS.map(function (v) { return { label: v, value: v } });
+        var modal = document.createElement("div");
+        modal.className = "levmodal";
+        var rowsHtml = levels.map(function (lv, j) {
+          return "<div class='levrow' data-j='" + j + "'><input type='text' class='sctl lev-label' value='" + esc(lv.label) + "' placeholder='label' style='width:120px'> <span class='dim'>→</span> <input type='text' class='sctl lev-value' value='" + esc(lv.value) + "' placeholder='api value' style='width:130px'> <button class='ghost danger lev-del' data-j='" + j + "'>x</button></div>";
+        }).join("");
+        modal.innerHTML = "<div class='levbox'><h3>Reasoning levels — " + esc(p.name) + "</h3>" +
+          "<p class='dim' style='margin:4px 0 10px'>Map a friendly label to the API value sent as reasoning_effort. Leave empty to disable levels for this provider (falls back to server probe).</p>" +
+          "<div class='levrows'>" + rowsHtml + "</div>" +
+          "<div class='srow' style='margin-top:10px'><button class='ghost' id='levAdd'>+ Add level</button><button class='primary' id='levSave'>Save</button><button class='ghost' id='levClear'>Clear levels</button><button class='ghost' id='levCancel'>Cancel</button></div></div>";
+        document.body.appendChild(modal);
+        var box = modal.querySelector(".levbox");
+        box.addEventListener("click", function (ev) { ev.stopPropagation(); });
+        modal.onclick = function () { document.body.removeChild(modal); };
+        function collectLevels() {
+          var out = [];
+          modal.querySelectorAll(".levrow").forEach(function (r) {
+            var lab = r.querySelector(".lev-label").value.trim();
+            var val = r.querySelector(".lev-value").value.trim();
+            if (lab && val) out.push({ label: lab, value: val });
+          });
+          return out;
+        }
+        modal.querySelector("#levAdd").onclick = function () {
+          var d = document.createElement("div");
+          d.className = "levrow";
+          var j = modal.querySelectorAll(".levrow").length;
+          d.setAttribute("data-j", j);
+          d.innerHTML = "<input type='text' class='sctl lev-label' value='' placeholder='label' style='width:120px'> <span class='dim'>→</span> <input type='text' class='sctl lev-value' value='' placeholder='api value' style='width:130px'> <button class='ghost danger lev-del' data-j='" + j + "'>x</button>";
+          modal.querySelector(".levrows").appendChild(d);
+        };
+        modal.addEventListener("click", function (ev) {
+          var t = ev.target;
+          if (t.classList && t.classList.contains("lev-del")) {
+            var row = t.closest(".levrow");
+            if (row) modal.querySelector(".levrows").removeChild(row);
+          }
+        });
+        modal.querySelector("#levSave").onclick = async function () {
+          p.levels = collectLevels();
+          try { await rpc("settings.save", { settings: S.settings }); S.settings = await rpc("settings.get", {}); renderModelPill(); document.body.removeChild(modal); toast("levels saved", "ok") } catch (e) { toast(String(e), "err") }
+        };
+        modal.querySelector("#levClear").onclick = async function () {
+          p.levels = [];
+          try { await rpc("settings.save", { settings: S.settings }); S.settings = await rpc("settings.get", {}); renderModelPill(); document.body.removeChild(modal); toast("levels cleared", "ok") } catch (e) { toast(String(e), "err") }
+        };
+        modal.querySelector("#levCancel").onclick = function () { document.body.removeChild(modal); };
+      };
+    });
     function collect() {
       $$("[data-pid]").forEach(function (tr, idx) {
         var p = S.settings.providers[idx];
@@ -1470,6 +1545,7 @@ function showView(name) {
         var bu = v("url"); if (bu) p.baseUrl = bu;
         delete p.url;
         var k = v("key"); if (k && k.indexOf("*") < 0) p.apiKey = k;
+        if (Array.isArray(p.levels)) { /* levels edited via modal, kept as-is */ }
         var sel = tr.querySelector("[data-f=model]");
         var names = (sel && sel.options.length) ? [].slice.call(sel.options).map(function (o) { return o.value }) : [];
         if (names.length) {

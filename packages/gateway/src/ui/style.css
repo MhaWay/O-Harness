@@ -195,3 +195,11 @@ button.danger{border-color:#5e2329;color:var(--err)}
 .srow select{min-width:170px}
 .srow input[type=password]{min-width:160px}
 .twrap{overflow-x:auto}
+
+/* slice 96: reasoning levels editor */
+.levmodal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:80;}
+.levbox{background:var(--panel,#161b22);border:1px solid var(--line,#30363d);border-radius:10px;padding:18px 20px;min-width:420px;max-width:560px;box-shadow:0 12px 40px rgba(0,0,0,.5);}
+.levbox h3{margin:0 0 4px;font-size:14px;}
+.levrows{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto;}
+.levrow{display:flex;align-items:center;gap:6px;}
+.levrow .dim{font-size:12px;}
