@@ -1082,6 +1082,29 @@ export class Gateway {
         });
         return;
       }
+      if (url.pathname === "/rpc" && req.method === "POST") {
+        let body = "";
+        req.on("data", (c) => { body += String(c); if (body.length > 1_048_576) req.destroy(); });
+        req.on("end", async () => {
+          const ctx = this.#checkAuth(req);
+          if (!ctx) { res.writeHead(401, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: false, error: "unauthorized" })); return; }
+          try {
+            const { method, params } = JSON.parse(body || "{}") as { method?: string; params?: unknown };
+            if (!method) { res.writeHead(400, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: false, error: "method required" })); return; }
+            if (!this.rpc.has(String(method))) { res.writeHead(404, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: false, error: "unknown method: " + method })); return; }
+            const result = await this.#callScoped(String(method), params, ctx);
+            res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+            res.end(JSON.stringify({ ok: true, result }));
+          } catch (err) {
+            this.audit.note("rpc.http", { method: String((JSON.parse(body || "{}") as { method?: string }).method ?? "?"), error: err instanceof Error ? err.message : String(err) });
+            const msg = err instanceof Error ? err.message : String(err);
+            const code = /unauthorized|scope/.test(msg) ? 403 : 500;
+            res.writeHead(code, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: msg }));
+          }
+        });
+        return;
+      }
       if (url.pathname === "/m" || url.pathname === "/m/index.html") {
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
         try { res.end(readFileSync(new URL("mobile.html", UI_DIR), "utf8")); }
